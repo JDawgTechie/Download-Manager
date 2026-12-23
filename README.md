@@ -12,6 +12,8 @@ Windows app for finding, downloading, and resuming files from links.
 
 Get the Windows x64 ZIP from the [Releases page](https://github.com/JDawgTechie/Download-Manager/releases/latest). Extract it and open `Download Manager.exe`. The release includes `SHA256SUMS.txt` for verifying the ZIP.
 
+See the [changelog](CHANGELOG.md) for changes in each release.
+
 ## Usage
 
 1. Paste one or more URLs into **Links** and click **Find Files**. You can also use **Open Manifest** or drop a supported manifest, such as an NZB or Metalink, onto the window.

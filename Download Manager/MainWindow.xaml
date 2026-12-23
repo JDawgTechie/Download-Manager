@@ -316,6 +316,18 @@
       <DataGridTextColumn x:Name="SaveToColumn" Header="Save To" Binding="{Binding Destination}" Width="300" CanUserSort="False"/>
      </DataGrid.Columns>
      </DataGrid>
+     <TextBlock x:Name="EmptyDiscoveryMessage" HorizontalAlignment="Center" VerticalAlignment="Center"
+                Margin="12" TextAlignment="Center" TextWrapping="Wrap" IsHitTestVisible="False">
+      <TextBlock.Style>
+       <Style TargetType="TextBlock" BasedOn="{StaticResource Muted}">
+        <Style.Triggers>
+         <DataTrigger Binding="{Binding HasItems, ElementName=DownloadGrid}" Value="True">
+          <Setter Property="Visibility" Value="Collapsed"/>
+         </DataTrigger>
+        </Style.Triggers>
+       </Style>
+      </TextBlock.Style>
+     </TextBlock>
     </Grid>
     <GridSplitter Grid.Row="2" Height="10" HorizontalAlignment="Stretch" VerticalAlignment="Center" ResizeDirection="Rows" ResizeBehavior="PreviousAndNext"/>
     <Grid x:Name="DetailsArea" Grid.Row="3" SizeChanged="DetailsAreaSizeChanged">

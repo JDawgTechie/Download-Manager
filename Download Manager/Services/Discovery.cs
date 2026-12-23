@@ -1009,8 +1009,8 @@ internal sealed partial class Discovery : IDisposable
             return new[] { yumpu };
         if (await DiscoverYoutv(url, destination, account, expandModSources, token) is { } youTv)
             return new[] { youTv };
-        if (await DiscoverYoutubeNative(url, destination, expandModSources, token, account) is { Count: > 0 } youtube)
-            return youtube;
+        if (IsYoutubeWeb(url) && (account == null || account.Provider == YouTube))
+            return await DiscoverYoutubeNative(url, destination, expandModSources, token, account) ?? Array.Empty<Package>();
         if (account == null && await DiscoverTed(url, destination, expandModSources, token) is { Count: > 0 } ted)
             return ted;
         if (account == null && await DiscoverTf1(url, destination, token) is { } tf1)

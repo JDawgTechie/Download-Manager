@@ -326,7 +326,7 @@ public partial class MainWindow
             bool apiKey = allDebrid || ApiKeyOnly(domain);
             nameLabel.Text = AccountIdentifierLabel(domain);
             secretLabel.Text = domain == Discovery.Ddownload ? "API Key (optional)"
-                : domain is Discovery.Hanime or Discovery.Instagram or Discovery.Issuu ? "Browser Session Cookies"
+                : domain is Discovery.Hanime or Discovery.Instagram or Discovery.Issuu or Discovery.YouTube ? "Browser Session Cookies"
                 : domain is Discovery.BoxAccount or Discovery.OneDrive ? "Access Token"
                 : domain == Discovery.DebridLink ? "Personal API Key"
                 : domain == Discovery.Reddit ? "OAuth Token Or Browser Cookies"
@@ -344,6 +344,7 @@ public partial class MainWindow
             worldDebridPartnerKey.Visibility = worldDebridPartnerKeyLabel.Visibility = domain == Discovery.WorldDebrid ? Visibility.Visible : Visibility.Collapsed;
             bool editingSameProvider = existing?.Provider == (string)provider.SelectedItem;
             guidance.Text = adultEmpire ? "Enter your Adult Empire password or paste the Cookie header from your browser session."
+                : domain == Discovery.YouTube ? "Account Name is a label in Download Manager. Enter cookies for your existing YouTube session."
                 : portalSignIn ? "If the member site asks you to verify your sign-in, finish in the browser and paste the Cookie header here."
                 : memberCookie ? "Sign in on the member site and paste the Cookie header from your own browser session."
                 : abstream ? "Enter your Abstream password, paste a browser Cookie header, or use an API key."
@@ -388,7 +389,7 @@ public partial class MainWindow
                 domain is "adultmobile.com" or "alsscan.com" or Discovery.Hanime ? Visibility.Visible : Visibility.Collapsed;
             if (domain is Discovery.UsenetFarm or Discovery.Vimeo or Discovery.PCloud or Discovery.GoPro or Discovery.Ddownload or
                 Discovery.DebridLink or Discovery.BoxAccount or Discovery.OneDrive or Discovery.GoogleDrive or Discovery.Dropbox or Discovery.Imgur or
-                Discovery.Instagram or Discovery.Issuu or Discovery.SaveTvProvider or "1fichier.com" or "4share.vn")
+                Discovery.Instagram or Discovery.Issuu or Discovery.SaveTvProvider or Discovery.YouTube or "1fichier.com" or "4share.vn")
                 guidance.Visibility = Visibility.Visible;
             newsEditor.ShowFor(domain, existing);
             xsUsenetMigrated.Visibility = domain == Discovery.XsUsenet ? Visibility.Visible : Visibility.Collapsed;
@@ -519,7 +520,8 @@ public partial class MainWindow
                 domain == "archive.org" && !username.Equals(existing.Name, StringComparison.OrdinalIgnoreCase)))
             {
                 error.Text = domain == "archive.org" ? "Enter your Archive.org password or browser cookie." : domain == "gofile.io"
-                    ? "Enter your GoFile API token." : domain == Discovery.PutIo ? "Enter your put.io OAuth token." : "Enter the account credential.";
+                    ? "Enter your GoFile API token." : domain == Discovery.PutIo ? "Enter your put.io OAuth token."
+                    : domain == Discovery.YouTube ? "Enter your YouTube browser session cookies." : "Enter the account credential.";
                 return;
             }
             if (settings.Accounts.Any(a => a != existing && a.Provider == domain && a.Name.Equals(username, StringComparison.OrdinalIgnoreCase)))
@@ -978,7 +980,7 @@ public partial class MainWindow
             else if (account?.Status == "Connected" && package.AccountState == AccountState.Rejected)
                 package.SetAccountStatus(AccountState.None);
         }
-        foreach (var row in rows.Where(r => r.IsPackage)) row.Refresh();
+        foreach (var row in rows.Where(r => r.IsPackage || r.File.RequiresAccount && r.File.State == TransferState.Ready)) row.Refresh();
         downloadColumnMinimumsDirty = true;
         UpdateDownloadColumnMinimums();
         SaveSettings();
@@ -1187,7 +1189,7 @@ public partial class MainWindow
         {
             Title = title, Owner = this, Width = 470, SizeToContent = scrollBody || resizable ? SizeToContent.Manual : SizeToContent.Height,
             WindowStartupLocation = WindowStartupLocation.CenterOwner,
-            ResizeMode = scrollBody || resizable ? ResizeMode.CanResizeWithGrip : ResizeMode.NoResize,
+            ResizeMode = scrollBody || resizable ? ResizeMode.CanResize : ResizeMode.NoResize,
             ShowInTaskbar = false, FontFamily = FontFamily, FontSize = FontSize
         };
         dialog.SetResourceReference(ForegroundProperty, "InkBrush");

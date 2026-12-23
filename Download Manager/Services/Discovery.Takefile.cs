@@ -102,7 +102,11 @@ internal sealed partial class Discovery
             if (allowMissing && response.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.Gone)
                 return (address, null);
             if (!response.IsSuccessStatusCode)
+            {
+                if (siteName == YouTube)
+                    throw new InvalidDataException($"YouTube returned HTTP {(int)response.StatusCode} while checking the browser session.");
                 throw new IOException($"{siteName} returned HTTP {(int)response.StatusCode}.");
+            }
             return (address, await ReadText(response.Content, token));
         }
         throw new InvalidDataException($"{siteName} redirected too many times.");

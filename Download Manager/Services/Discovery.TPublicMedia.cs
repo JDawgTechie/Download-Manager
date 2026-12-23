@@ -31,7 +31,7 @@ internal sealed partial class Discovery
         RegexOptions.CultureInvariant);
 
     private sealed record TMediaOption(string Key, Uri Address, string Extension, long? Size, DashTrack Track = null,
-        YoutubeCaption Caption = null);
+        YoutubeCaption Caption = null, bool AudioOnly = false);
 
     private sealed record YoutubeCaption(string Language, string Kind, string Name, string SourceLanguage = null);
 
@@ -170,7 +170,7 @@ internal sealed partial class Discovery
         return (page, media, title);
     }
 
-    private const string YouTube = "youtube.com";
+    internal const string YouTube = "youtube.com";
     private static readonly Uri YoutubeOrigin = new("https://www.youtube.com/");
     private static readonly Regex YoutubeSignedIn = new(
         """["']LOGGED_IN["']\s*:\s*true\b""", RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
@@ -180,7 +180,7 @@ internal sealed partial class Discovery
         string secret = account?.Secret();
         if (account is not { Enabled: true, Provider: YouTube } || string.IsNullOrWhiteSpace(secret) ||
             !IsAbbyWintersCookie(secret) && !secret.TrimStart().StartsWith("[", StringComparison.Ordinal))
-            throw new IOException("Select the YouTube account and enter its browser session cookies.");
+            throw new InvalidDataException("Enter browser session cookies for the YouTube account.");
         var jar = new CookieContainer();
         ImportTakefileSession(jar, YoutubeOrigin, secret, YouTube);
         return jar;
@@ -190,7 +190,7 @@ internal sealed partial class Discovery
     {
         var (_, html) = await ReadScopedMemberPage(YoutubeOrigin, new Uri(YoutubeOrigin, "feed/subscriptions"),
             YoutubeSession(account), token, siteName: YouTube);
-        if (!YoutubeSignedIn.IsMatch(html)) throw new IOException("YouTube did not confirm the browser session.");
+        if (!YoutubeSignedIn.IsMatch(html)) throw new InvalidDataException("YouTube did not confirm the saved browser session.");
         account.EngineStatus = "Browser session";
     }
 
@@ -238,7 +238,8 @@ internal sealed partial class Discovery
             if (extension == null) continue;
             long? size = Number(row, "contentLength");
             var track = adaptive ? ReadYoutubeIndexedTrack(page, address, id, code, mime, size, row) : null;
-            options.Add(new TMediaOption("youtube-" + code, address, extension, size, track));
+            options.Add(new TMediaOption("youtube-" + code, address, extension, size, track,
+                AudioOnly: mime.StartsWith("audio/", StringComparison.Ordinal)));
         }
         foreach (var row in ArdObjects(Map(details, "thumbnail"), "thumbnails"))
         {
@@ -399,14 +400,16 @@ internal sealed partial class Discovery
         return null;
     }
 
-    private async Task<IReadOnlyList<Package>> DiscoverYoutubeNative(Uri source, string destination, bool expand, CancellationToken token, SavedAccount account = null)
+    private async Task<IReadOnlyList<Package>> DiscoverYoutubeNative(Uri source, string destination, bool expand,
+        CancellationToken token, SavedAccount account = null, bool restoring = false)
     {
         if (!IsYoutubeWeb(source) || account != null && account is not { Enabled: true, Provider: YouTube }) return null;
         string id = YoutubeMediaId(source);
         string list = HttpUtility.ParseQueryString(source.Query)["list"];
-        if (expand && (list != null && Regex.IsMatch(list, @"\A[a-zA-Z0-9_-]{2,128}\z") || id == null && source.AbsolutePath != "/"))
+        bool hasPlaylist = list != null && Regex.IsMatch(list, @"\A[a-zA-Z0-9_-]{2,128}\z");
+        if (expand && id == null && (hasPlaylist || source.AbsolutePath != "/"))
         {
-            var browse = list == null ? JPublicAddress(source) : new Uri("https://www.youtube.com/playlist?list=" + list);
+            var browse = hasPlaylist ? new Uri(YoutubeOrigin, "playlist?list=" + list) : JPublicAddress(source);
             if (!IsPostVideoAddress(browse, "youtube.com")) return null;
             var (_, html) = await ReadYoutubePage(browse, account, token);
             if (html == null) return null;
@@ -418,14 +421,15 @@ internal sealed partial class Discovery
                 var discovered = await DiscoverYoutubeNative(video, destination, false, token, account);
                 if (discovered != null) children.AddRange(discovered);
             }
-            if (children.Count > 0 || id == null) return children;
+            return children;
         }
         if (id == null) return null;
         var (page, title, options, dash) = await ReadYoutubePublic(source, token, account);
         if (options == null) return null;
         var result = new Package { Source = source, Destination = destination, Name = title, Account = account };
         bool forceDash = source.Fragment == "#media-youtube-dash";
-        if (forceDash || options.All(option => option.Caption != null || option.Key.StartsWith("youtube-image-", StringComparison.Ordinal)) && dash != null)
+        if (forceDash || dash != null && options.All(option => option.AudioOnly || option.Caption != null ||
+            option.Key.StartsWith("youtube-image-", StringComparison.Ordinal)))
         {
             if (dash == null) return null;
             var stable = new UriBuilder(page) { Fragment = "media-youtube-dash" }.Uri;
@@ -448,6 +452,7 @@ internal sealed partial class Discovery
                     result.Files.Last().Category = FileCategory.Subtitles;
                     result.Files.Last().ConvertArdSubtitle = true;
                 }
+                else if (variant.AudioOnly) result.Files.Last().Category = FileCategory.Audio;
             }
 
             var audio = variants.Select(option => option.Track).Where(track => track?.Audio == true)
@@ -465,7 +470,7 @@ internal sealed partial class Discovery
                 }
             }
         }
-        if (result.Files.Count == 0) return null;
+        if (result.Files.Count == 0 || !restoring && !result.Files.Any(file => file.Category == FileCategory.Video)) return null;
         foreach (var file in result.Files) BindFileToAccount(file, account);
         return new[] { result };
     }
@@ -716,7 +721,7 @@ internal sealed partial class Discovery
         if (saved.Dash != null)
         {
             var selectedPage = new UriBuilder(page) { Fragment = "media-youtube-dash" }.Uri;
-            var streams = (await DiscoverYoutubeNative(selectedPage, destination, false, token, account))?.SingleOrDefault();
+            var streams = (await DiscoverYoutubeNative(selectedPage, destination, false, token, account, restoring: true))?.SingleOrDefault();
             return streams == null ? null : MatchQueuedDashTracks(saved, streams);
         }
         string key = FilePageValue(TMediaFragment, page.Fragment);
@@ -742,7 +747,7 @@ internal sealed partial class Discovery
         }
         if (directItag != null && key.Length > 0 && key != "youtube-" + directItag) return null;
         if (key.Length == 0 && directItag != null) key = "youtube-" + directItag;
-        var package = (await DiscoverYoutubeNative(page, destination, false, token, account))?.SingleOrDefault();
+        var package = (await DiscoverYoutubeNative(page, destination, false, token, account, restoring: true))?.SingleOrDefault();
         var matching = package?.Files.Where(file => !file.HasSegmentedMedia &&
             string.Equals(FileNames.Extension(file.Name), FileNames.Extension(saved.Name), StringComparison.OrdinalIgnoreCase) &&
             (key.Length == 0 ? string.Equals(file.Name, saved.Name, StringComparison.OrdinalIgnoreCase) :

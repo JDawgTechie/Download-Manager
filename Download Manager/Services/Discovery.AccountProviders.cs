@@ -410,7 +410,7 @@ internal sealed partial class Discovery
             new EngineProvider(Downloadwella, true, new[] { "COOKIE_LOGIN_OPTIONAL" }),
             new EngineProvider(Downup, true, new[] { "COOKIE_LOGIN_OPTIONAL" }),
             new EngineProvider(DrFarfar, true, new[] { "COOKIE_LOGIN_OPTIONAL" }),
-            new EngineProvider(YouTube, true, new[] { "COOKIE_LOGIN_OPTIONAL" }),
+            new EngineProvider(YouTube, true, new[] { "COOKIE_LOGIN_ONLY" }),
             new EngineProvider(Youtv, true, new[] { "COOKIE_LOGIN_OPTIONAL" }),
             new EngineProvider(Zevera, true, new[] { "MULTIHOST" }),
             new EngineProvider(Zapisz, true, new[] { "MULTIHOST" }),

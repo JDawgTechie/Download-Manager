@@ -246,9 +246,18 @@ public partial class MainWindow : Window
         bool importManifest = selectedFiles != null;
         bool submitCloudLinks = option?.Cloud == true;
         if (lines.Length == 0) return;
+        var pendingLinks = importManifest ? null : new List<string>(lines);
+        string displayedInput = input;
+        void RemoveCompletedLink(string line)
+        {
+            if (pendingLinks == null || !string.Equals(LinksBox.Text, displayedInput, StringComparison.Ordinal)) return;
+            pendingLinks.Remove(line);
+            displayedInput = string.Join(Environment.NewLine, pendingLinks);
+            LinksBox.Text = displayedInput;
+        }
+
         var importAccounts = new Dictionary<ManifestAccountKind, LinkAccountOption>();
         bool accountSelectionCanceled = false;
-        var unsuccessful = new List<string>();
         var failures = new List<string>();
         int added = 0;
         int found = 0;
@@ -256,6 +265,7 @@ public partial class MainWindow : Window
         int removed = 0;
         int renewedNexusTickets = 0;
         discovering++;
+        EmptyDiscoveryMessage.Text = string.Empty;
         AddButton.IsEnabled = false;
         try
         {
@@ -272,7 +282,6 @@ public partial class MainWindow : Window
                                 Discovery.IsJdLinkList(uri) || Discovery.IsNativeContainer(uri) || Discovery.IsEncodedLinkInput(uri) ||
                                 Discovery.IsDirectoryIndexInput(uri) || Discovery.IsHlsInput(uri) || Discovery.IsHdsInput(uri) || Discovery.IsIpfsInput(uri)))))
                 {
-                    unsuccessful.Add(line);
                     failures.Add(importManifest ? "Choose a supported download manifest or link container." :
                         submitCloudLinks ? "Enter a public download URL or a magnet link." : "Enter a valid HTTP, HTTPS, or FTP URL.");
                     continue;
@@ -292,11 +301,7 @@ public partial class MainWindow : Window
                             accountSelectionCanceled |= canceled;
                             importAccounts.Add(kind, selected);
                         }
-                        if (selected == null)
-                        {
-                            unsuccessful.Add(line);
-                            continue;
-                        }
+                        if (selected == null) continue;
                     }
 
                     var preferredAccount = selected?.Account;
@@ -314,6 +319,7 @@ public partial class MainWindow : Window
                             string.Equals(file.SelectedCloudAccount, preferredAccount.Name, StringComparison.OrdinalIgnoreCase))))
                     {
                         duplicates++;
+                        RemoveCompletedLink(line);
                         continue;
                     }
                     SavedAccount account = preferredAccount ?? AccountFor(uri);
@@ -391,25 +397,27 @@ public partial class MainWindow : Window
                         added++;
                         if (DownloadGrid.SelectedItem == null) DownloadGrid.SelectedItem = rows.First(r => r.Package == package);
                     }
+                    if (!lifetime.IsCancellationRequested) RemoveCompletedLink(line);
                 }
                 catch (Exception) when (lifetime.IsCancellationRequested) { break; }
                 catch (Exception ex)
                 {
-                    unsuccessful.Add(line);
                     string label = uri.IsFile ? Path.GetFileName(uri.LocalPath) : uri.Host;
                     failures.Add(label + " — " + Redact(ex.Message, uri));
                 }
             }
-            if (selectedFiles == null && string.Equals(LinksBox.Text, input, StringComparison.Ordinal))
-                LinksBox.Text = string.Join(Environment.NewLine, unsuccessful);
+            const string noDownloads = "Nothing Found To Download";
+            bool nothingFound = !submitCloudLinks && added == 0 && renewedNexusTickets == 0 && duplicates == 0 &&
+                removed == 0 && !accountSelectionCanceled && !lifetime.IsCancellationRequested;
+            if (nothingFound) EmptyDiscoveryMessage.Text = noDownloads;
             string summary = submitCloudLinks
                 ? $"{added:N0} {(added == 1 ? "cloud entry" : "cloud entries")} added."
-                : $"{found:N0} files in {added:N0} {(added == 1 ? "package" : "packages")}.";
+                : nothingFound ? noDownloads : $"{found:N0} files in {added:N0} {(added == 1 ? "package" : "packages")}.";
             if (renewedNexusTickets > 0) summary += $" Renewed {renewedNexusTickets:N0} Nexus Mods download {(renewedNexusTickets == 1 ? "ticket" : "tickets")}.";
             if (duplicates > 0) summary += $" {duplicates:N0} {(duplicates == 1 ? "package is" : "packages are")} already in the queue.";
             if (removed > 0) summary += $" Skipped {removed:N0} {(removed == 1 ? "package" : "packages")} removed during this search.";
             if (accountSelectionCanceled) summary += " Account selection canceled.";
-            LinksStatus.Text = failures.Count == 0 ? summary : summary + " " + failures[0];
+            LinksStatus.Text = failures.Count == 0 ? summary : summary + (nothingFound ? Environment.NewLine : " ") + failures[0];
             if (failures.Count > 0) LinksStatus.ToolTip = string.Join(Environment.NewLine, failures);
             else LinksStatus.ToolTip = null;
         }
@@ -612,6 +620,7 @@ public partial class MainWindow : Window
             return matches.Length == 1 ? matches[0] : null;
         }
         if (file.SelectedCloudAccount != null) return CloudAccountFor(file.SelectedCloudProvider, file.SelectedCloudAccount);
+        if (file.FileAccount is { } binding) return settings.Accounts.FirstOrDefault(binding.Matches);
         if (file.EngineHost == "premiumizemezeverafolder")
             return AccountFor(file.Url) ?? AccountFor(package.SourceFor(file));
         var direct = file.EngineHost == null ? AccountFor(package.SourceFor(file)) :
@@ -772,7 +781,7 @@ public partial class MainWindow : Window
     {
         rows.Add(new DownloadRow(package, () => VisibleDownloadFiles(package)));
         if (!package.Expanded) return;
-        foreach (var row in SortFileRows(VisibleFiles(package).Select(file => new DownloadRow(package, file))))
+        foreach (var row in SortFileRows(VisibleFiles(package).Select(file => new DownloadRow(package, file, AccountFor))))
             rows.Add(row);
     }
 
@@ -789,7 +798,7 @@ public partial class MainWindow : Window
             if (package.Expanded)
             {
                 int index = header + 1;
-                foreach (var row in SortFileRows(VisibleFiles(package).Select(file => new DownloadRow(package, file))))
+                foreach (var row in SortFileRows(VisibleFiles(package).Select(file => new DownloadRow(package, file, AccountFor))))
                 {
                     rows.Insert(index++, row);
                     if (!selectPackage && selectedFiles.Contains(row.File)) DownloadGrid.SelectedItems.Add(row);

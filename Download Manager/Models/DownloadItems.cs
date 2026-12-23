@@ -622,9 +622,11 @@ internal static class Display
 internal sealed class DownloadRow : INotifyPropertyChanged
 {
     private readonly Func<IEnumerable<DownloadFile>> packageSizeFiles;
+    private readonly Func<Package, DownloadFile, SavedAccount> accountFor;
     private string packageEta = "—";
 
-    public DownloadRow(Package package, DownloadFile file) => (Package, File) = (package, file);
+    public DownloadRow(Package package, DownloadFile file, Func<Package, DownloadFile, SavedAccount> accountFor) =>
+        (Package, File, this.accountFor) = (package, file, accountFor);
     public DownloadRow(Package package, Func<IEnumerable<DownloadFile>> packageSizeFiles) =>
         (Package, this.packageSizeFiles) = (package, packageSizeFiles);
     public Package Package { get; }
@@ -717,7 +719,7 @@ internal sealed class DownloadRow : INotifyPropertyChanged
         : Package.Files.Any(f => f.State == TransferState.Failed) ? "Needs attention"
         : Package.Files.FirstOrDefault(f => f.HasPendingCloudTransfer) is { } pending ? FileStatus(pending)
         : Package.Files.Any(f => f.State == TransferState.Stopped) ? "Stopped" : "Ready";
-    private static string FileStatus(DownloadFile file)
+    private string FileStatus(DownloadFile file)
     {
         if (file.Offline) return "Offline";
         if (file.State != TransferState.Ready) return file.State.ToString();
@@ -726,7 +728,7 @@ internal sealed class DownloadRow : INotifyPropertyChanged
         if (file.PremiumizeTransferId != null) return "Waiting for Premiumize";
         if (file.TorBoxPending != null || file.TorBoxWebTransferId.HasValue) return "Waiting for TorBox";
         if (file.DisabledByCrawler) return "Disabled";
-        return file.RequiresAccount ? "Account required" : "Ready";
+        return file.RequiresAccount && accountFor?.Invoke(Package, file) == null ? "Account required" : "Ready";
     }
     public string FailureDetails => IsPackage
         ? AccountState switch

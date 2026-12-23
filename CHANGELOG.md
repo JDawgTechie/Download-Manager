@@ -1,0 +1,24 @@
+# Changelog
+
+## 1.1
+
+### YouTube
+
+- A watch link checks its own video, even when the URL includes a playlist. Use the playlist link to scan the playlist.
+- Discovery skips YouTube groups without a downloadable video. Thumbnails, subtitles, and standalone audio are omitted when no video is found.
+- YouTube accounts label the credential field **Browser Session Cookies** and give clearer feedback when YouTube fails to confirm the session or returns an HTTP error. **Account Name** is a local label.
+
+### Download queue
+
+- The Links panel removes each URL as soon as its check finishes. URLs that error stay in the panel for retry.
+- An empty grid shows **Nothing Found To Download** when a search adds no results. Details about failed checks appear in the Links panel.
+- Files tied to a saved account use the matching account. Idle rows show **Account required** when that account is unavailable.
+- Resizable dialogs use their edges and corners for resizing. The dotted resize grip has been removed.
+
+### Known limitation
+
+- YouTube can refuse a media download with HTTP 403 even after a video appears in discovery.
+
+## 1.0
+
+- Initial Windows x64 release with link and manifest discovery, a download queue, and transfer resume where supported.
