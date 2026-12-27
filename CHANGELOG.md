@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.1.1
+
+- Keep the Settings panels aligned when the scrollbar appears and center the thumb in the right padding.
+
 ## 1.1
 
 ### YouTube
