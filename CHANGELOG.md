@@ -7,6 +7,8 @@
 - Click a selected group again to clear the selection. Download starts all eligible groups when the selection is clear, or just the selected groups or files when a selection is active.
 - Keep the group's measured Size fixed as completed rows disappear, so the Downloaded column still has the full group total for comparison.
 - Double-click anywhere on a file row to open its download folder in File Explorer.
+- Redraw Download Speed History at the same adjustable rate as the live chart. The history window catches up when restored after being minimized.
+- Rename the Settings section to **Download Folder**.
 
 ## 1.1.1
 

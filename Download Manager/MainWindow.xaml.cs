@@ -1502,7 +1502,6 @@ public partial class MainWindow : Window
         string average = sessionBytes > 0 && elapsed > 0 ? $"{Display.Bytes(averageSpeed)}/s" : "—";
         string peak = sessionPeakSpeed > 0 ? $"{Display.Bytes(sessionPeakSpeed)}/s" : "—";
         RateSummary.Text = $"{Display.Bytes(speed)}/s  ·  Avg {average}  ·  Peak {peak}";
-        sessionHistoryWindow?.ShowHistory(sessionSpeedHistory, ChartSessionElapsed(), sessionPeakSpeed);
 
         var pendingByPackage = session.GroupBy(entry => entry.Value, entry => entry.Key)
             .Select(group =>
@@ -1564,6 +1563,7 @@ public partial class MainWindow : Window
         var historyWindow = new SessionHistoryWindow { Owner = this, FontFamily = FontFamily };
         RestoreChartHistoryPlacement(historyWindow);
         historyWindow.SourceInitialized += (_, _) => ThemeService.ApplyTitleBar(historyWindow, !settings.Light);
+        historyWindow.StateChanged += (_, _) => RefreshSessionHistory();
         historyWindow.Closing += (_, _) =>
         {
             RememberChartHistoryPlacement(historyWindow);
@@ -1571,7 +1571,7 @@ public partial class MainWindow : Window
         };
         historyWindow.Closed += (_, _) => sessionHistoryWindow = null;
         sessionHistoryWindow = historyWindow;
-        historyWindow.ShowHistory(sessionSpeedHistory, ChartSessionElapsed(), sessionPeakSpeed);
+        RefreshSessionHistory();
         historyWindow.Show();
     }
 
@@ -1613,8 +1613,12 @@ public partial class MainWindow : Window
 
     private static double MonotonicSeconds() => Stopwatch.GetTimestamp() / (double)Stopwatch.Frequency;
 
-    private double ChartSessionElapsed() =>
-        sessionSpeedHistory.Count == 0 ? 0 : MonotonicSeconds() - chartSessionStartedAt;
+    private void RefreshSessionHistory()
+    {
+        if (sessionHistoryWindow is not { WindowState: not WindowState.Minimized } historyWindow) return;
+        double elapsed = sessionSpeedHistory.Count == 0 ? 0 : sessionSpeedHistory[sessionSpeedHistory.Count - 1].Time;
+        historyWindow.ShowHistory(sessionSpeedHistory, elapsed, sessionPeakSpeed);
+    }
 
     private double SampleDownloadSpeed(double now)
     {
@@ -1635,7 +1639,10 @@ public partial class MainWindow : Window
         sessionPeakSpeed = Math.Max(sessionPeakSpeed, speed);
         speedSamples.Enqueue((now, speed));
         if (sessionSpeedHistory.Count > 0 && (sessionClock.IsRunning || sessionSpeedHistory[sessionSpeedHistory.Count - 1].Speed != 0))
+        {
             sessionSpeedHistory.Add((now - chartSessionStartedAt, speed));
+            RefreshSessionHistory();
+        }
         while (speedSamples.Peek().Time < now - ChartHistorySlider.Maximum) speedSamples.Dequeue();
         if (!RateCanvas.IsVisible) return;
 

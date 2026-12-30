@@ -477,10 +477,10 @@
      </Border>
      <Border Style="{StaticResource Panel}" Margin="0,0,0,10">
       <DockPanel>
-       <TextBlock DockPanel.Dock="Top" Text="Default download folder" Style="{StaticResource Heading}" Margin="0,0,0,8"/>
+       <TextBlock DockPanel.Dock="Top" Text="Download Folder" Style="{StaticResource Heading}" Margin="0,0,0,8"/>
        <Button DockPanel.Dock="Right" Content="Browse" Click="BrowseGlobal" Margin="6,0,0,0"/>
        <ComboBox x:Name="GlobalDestination" IsEditable="True" LostKeyboardFocus="SaveGlobal" KeyDown="GlobalKeyDown"
-        DropDownOpened="FolderDropDownOpened" DropDownClosed="GlobalDropDownClosed" AutomationProperties.Name="Default download folder"/>
+        DropDownOpened="FolderDropDownOpened" DropDownClosed="GlobalDropDownClosed" AutomationProperties.Name="Download Folder"/>
       </DockPanel>
      </Border>
      <Border Style="{StaticResource Panel}">

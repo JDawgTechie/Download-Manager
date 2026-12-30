@@ -127,7 +127,7 @@ public partial class MainWindow
     {
         try
         {
-            string path = FolderPickerService.Show(this, "Select default download folder", GlobalDestination.Text);
+            string path = FolderPickerService.Show(this, "Select Download Folder", GlobalDestination.Text);
             if (path == null) return;
             GlobalDestination.Text = path;
             ApplyGlobal(true);
