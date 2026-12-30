@@ -623,6 +623,7 @@ internal sealed class DownloadRow : INotifyPropertyChanged
 {
     private readonly Func<IEnumerable<DownloadFile>> packageSizeFiles;
     private readonly Func<Package, DownloadFile, SavedAccount> accountFor;
+    private long? measuredPackageSize;
     private string packageEta = "—";
 
     public DownloadRow(Package package, DownloadFile file, Func<Package, DownloadFile, SavedAccount> accountFor) =>
@@ -640,21 +641,26 @@ internal sealed class DownloadRow : INotifyPropertyChanged
         : Package.AccountState == AccountState.None && Package.Account.Status == "Needs attention" ? AccountState.Rejected
         : Package.AccountState;
     public string Destination => IsPackage ? Package.EffectiveDestination : Package.DestinationFor(File);
-    public string Size
-    {
-        get
-        {
-            if (!IsPackage) return File.Size is long size ? Display.Bytes(size) : "—";
+    public string Size => IsPackage ? GetPackageSize(Package.Started)
+        : File.Size is long size ? Display.Bytes(size) : "—";
 
-            long total = 0;
-            bool unknown = false;
-            foreach (var file in packageSizeFiles())
-            {
-                if (file.Size is long bytes) total += bytes;
-                else unknown = true;
-            }
-            return total == 0 && unknown ? "—" : Display.Bytes(total) + (unknown ? "+" : "");
+    public void CapturePackageSize() => GetPackageSize(true);
+
+    private string GetPackageSize(bool capture)
+    {
+        if (measuredPackageSize is long measured) return Display.Bytes(measured);
+
+        long total = 0;
+        bool hasFiles = false;
+        bool unknown = false;
+        foreach (var file in packageSizeFiles())
+        {
+            hasFiles = true;
+            if (file.Size is long bytes) total += bytes;
+            else unknown = true;
         }
+        if (capture && hasFiles && !unknown) measuredPackageSize = total;
+        return total == 0 && unknown ? "—" : Display.Bytes(total) + (unknown ? "+" : "");
     }
     public long Received => IsPackage ? Package.Files.Sum(f => f.Received) : File.Received;
     public double SpeedValue => IsPackage ? Package.Files.Sum(f => f.Speed) : File.Speed;

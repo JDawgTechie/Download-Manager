@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.1.2
+
+- Sort files within each group by Name or Size. Name defaults to A–Z, and the app remembers the selected column and each column's sort direction between launches.
+- Start queued files from the top of each group in the current sort order. Sorting during a download changes which files start next as slots open. Active transfers continue, and per-site limits still apply.
+- Click a selected group again to clear the selection. Download starts all eligible groups when the selection is clear, or just the selected groups or files when a selection is active.
+- Keep the group's measured Size fixed as completed rows disappear, so the Downloaded column still has the full group total for comparison.
+- Double-click anywhere on a file row to open its download folder in File Explorer.
+
 ## 1.1.1
 
 - Keep the Settings panels aligned when the scrollbar appears and center the thumb in the right padding.

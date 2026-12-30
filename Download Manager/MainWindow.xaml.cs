@@ -108,7 +108,7 @@ public partial class MainWindow : Window
         SimultaneousDownloadsSlider.Value = settings.SimultaneousDownloads;
         ChunksPerDownloadSlider.Maximum = AppSettings.MaximumChunksPerDownload;
         ChunksPerDownloadSlider.Value = settings.ChunksPerDownload;
-        transfers = new Transfers(discovery, AccountFor, packages, settings.SimultaneousDownloads,
+        transfers = new Transfers(discovery, AccountFor, FilesInDownloadOrder, settings.SimultaneousDownloads,
             () => settings.Accounts.Where(Discovery.IsNativeUsenetAccount).ToArray());
         transfers.SetChunkLimit(settings.ChunksPerDownload);
         DragCompletedEventHandler saveLimits = (_, _) => ApplyTransferLimit();
@@ -395,7 +395,6 @@ public partial class MainWindow : Window
                         UpdateDownloadColumnMinimums();
                         found += package.Files.Count;
                         added++;
-                        if (DownloadGrid.SelectedItem == null) DownloadGrid.SelectedItem = rows.First(r => r.Package == package);
                     }
                     if (!lifetime.IsCancellationRequested) RemoveCompletedLink(line);
                 }
@@ -426,6 +425,7 @@ public partial class MainWindow : Window
             discovering--;
             removedDuringDiscovery.Clear();
             AddButton.IsEnabled = true;
+            UpdateSelection();
         }
     }
 
@@ -494,7 +494,6 @@ public partial class MainWindow : Window
             excluded.Add(package, new HashSet<FileCategory>());
             AddRows(package);
         }
-        if (rows.Count > 0) DownloadGrid.SelectedItem = rows[0];
     }
 
     private void RemoveDownloadPackage(Package package)
@@ -779,13 +778,28 @@ public partial class MainWindow : Window
 
     private void AddRows(Package package)
     {
-        rows.Add(new DownloadRow(package, () => VisibleDownloadFiles(package)));
+        rows.Add(new DownloadRow(package, () => VisibleDownloadFiles(package)
+            .Concat(package.Files.Where(file => file.State == TransferState.Complete))));
         if (!package.Expanded) return;
-        foreach (var row in SortFileRows(VisibleFiles(package).Select(file => new DownloadRow(package, file, AccountFor))))
+        foreach (var row in OrderedFileRows(package))
             rows.Add(row);
     }
 
-    private void RefreshPackageRows(Package package, bool selectPackage, bool selectPackageWhenEmpty = true)
+    private IEnumerable<DownloadRow> OrderedFileRows(Package package) =>
+        SortFileRows(VisibleFiles(package).Select(file => new DownloadRow(package, file, AccountFor)));
+
+    private IEnumerable<DownloadFile> FilesInDownloadOrder()
+    {
+        foreach (var row in rows)
+        {
+            if (!row.IsPackage) yield return row.File;
+            else if (!row.Package.Expanded)
+                foreach (var fileRow in OrderedFileRows(row.Package))
+                    yield return fileRow.File;
+        }
+    }
+
+    private void RefreshPackageRows(Package package, bool selectPackage)
     {
         int header = rows.ToList().FindIndex(r => r.Package == package && r.IsPackage);
         if (header < 0) return;
@@ -798,13 +812,13 @@ public partial class MainWindow : Window
             if (package.Expanded)
             {
                 int index = header + 1;
-                foreach (var row in SortFileRows(VisibleFiles(package).Select(file => new DownloadRow(package, file, AccountFor))))
+                foreach (var row in OrderedFileRows(package))
                 {
                     rows.Insert(index++, row);
                     if (!selectPackage && selectedFiles.Contains(row.File)) DownloadGrid.SelectedItems.Add(row);
                 }
             }
-            if (selectPackage || selectPackageWhenEmpty && DownloadGrid.SelectedItem == null) DownloadGrid.SelectedItem = packageRow;
+            if (selectPackage) DownloadGrid.SelectedItem = packageRow;
         }
         finally { rebuilding = false; }
         packageRow.Refresh();
@@ -845,7 +859,6 @@ public partial class MainWindow : Window
                 DestinationBox.Text = row.Destination;
                 Subfolder.IsChecked = row.Package.UseSubfolder;
                 PackageName.IsReadOnly = !row.IsPackage || row.Package.Files.Any(f => f.Busy);
-                UpdateActionButtons();
             }
         }
         finally { updatingProperties = false; }
@@ -895,6 +908,7 @@ public partial class MainWindow : Window
             }
         }
         MeasureFileTypes();
+        UpdateActionButtons();
         UpdateOverview();
     }
 
@@ -1056,11 +1070,9 @@ public partial class MainWindow : Window
 
     private void UpdateActionButtons()
     {
-        if (editingRow == null) return;
-        var selected = SelectedFiles(forDownload: true).ToArray();
-        DownloadButton.IsEnabled = selected.Any(x => !x.File.Busy);
+        DownloadButton.IsEnabled = DownloadTargets().Any(x => !x.File.Busy);
         StopButton.IsEnabled = SelectedFiles(true).Any(x => x.File.Busy);
-        bool canEdit = DownloadGrid.SelectedItems.Count == 1 &&
+        bool canEdit = editingRow != null && DownloadGrid.SelectedItems.Count == 1 &&
             (editingRow.IsPackage ? !editingRow.Package.Files.Any(f => f.Busy) : !editingRow.File.Busy);
         DestinationBox.IsEnabled = BrowseButton.IsEnabled = Subfolder.IsEnabled = canEdit;
         FileName.IsReadOnly = !canEdit;
@@ -1069,11 +1081,17 @@ public partial class MainWindow : Window
 
     private void UpdateOverview()
     {
-        var files = SelectedFiles(forDownload: true).Select(x => x.File).ToArray();
+        var files = DownloadTargets().Select(x => x.File).ToArray();
         int unknown = files.Count(f => !f.Size.HasValue);
         string size = Display.Bytes(files.Sum(f => f.Size.GetValueOrDefault()));
-        OverviewLabel.Text = $"{files.Length:N0} selected · {size}" + (unknown > 0 ? $" + {unknown:N0} unknown" : "");
+        string scope = DownloadGrid.SelectedItems.Count == 0 ? "in queue" : "selected";
+        OverviewLabel.Text = $"{files.Length:N0} {scope} · {size}" + (unknown > 0 ? $" + {unknown:N0} unknown" : "");
     }
+
+    private IEnumerable<(Package Package, DownloadFile File)> DownloadTargets() =>
+        DownloadGrid.SelectedItems.Count == 0
+            ? packages.SelectMany(package => VisibleDownloadFiles(package).Select(file => (package, file)))
+            : SelectedFiles(forDownload: true);
 
     private void ExpandClick(object sender, RoutedEventArgs e)
     {
@@ -1133,6 +1151,7 @@ public partial class MainWindow : Window
         if (!DestinationBox.IsEnabled) return true;
         try
         {
+            string previousName = row.Name;
             string folder = ValidateFolder(browsedFolder ?? DestinationBox.Text);
             if (row.IsPackage)
             {
@@ -1159,6 +1178,8 @@ public partial class MainWindow : Window
                 if (browsedFolder != null) DestinationBox.Text = row.Destination;
             }
             foreach (var current in rows.Where(r => r.Package == row.Package)) current.Refresh();
+            if (!row.IsPackage && sortedDownloadColumn == NameColumn && previousName != row.Name)
+                ApplyDownloadSort();
             downloadColumnMinimumsDirty = true;
             UpdateDownloadColumnMinimums();
             return true;
@@ -1249,7 +1270,7 @@ public partial class MainWindow : Window
     {
         DownloadGrid.Focus();
         if (!SaveProperties(true)) return;
-        var selection = SelectedFiles(forDownload: true).Where(x => !x.File.Busy).ToArray();
+        var selection = DownloadTargets().Where(x => !x.File.Busy).ToArray();
         foreach (var (package, file) in selection.Where(item => item.File.EngineHost == "linkcrawlerretry"))
             _ = RetryImportedDiscovery(package, file);
         selection = selection.Where(item => item.File.EngineHost != "linkcrawlerretry").ToArray();
@@ -1269,7 +1290,10 @@ public partial class MainWindow : Window
             sessionClock.Restart();
         }
         foreach (var (package, file) in selection) session[file] = package;
-        foreach (var package in selection.Select(item => item.Package).Distinct())
+        var startingPackages = selection.Select(item => item.Package).ToHashSet();
+        foreach (var row in rows.Where(row => row.IsPackage && startingPackages.Contains(row.Package)))
+            row.CapturePackageSize();
+        foreach (var package in startingPackages)
         {
             var account = AccountFor(package);
             if (account != package.Account) package.SetAccountStatus(AccountState.None);
@@ -1374,11 +1398,29 @@ public partial class MainWindow : Window
         return element as DataGridCell;
     }
 
+    private void DownloadGridPreviewMouseLeftButtonDown(object sender, MouseButtonEventArgs e)
+    {
+        if (e.ClickCount != 1 || Keyboard.Modifiers != ModifierKeys.None ||
+            !IsSelectedPackageRowClick(e.OriginalSource as DependencyObject)) return;
+        DownloadGrid.Focus();
+        DownloadGrid.UnselectAll();
+        e.Handled = true;
+    }
+
+    private bool IsSelectedPackageRowClick(DependencyObject source)
+    {
+        if (source == null || DownloadGrid.SelectedItems.Count != 1 ||
+            ItemsControl.ContainerFromElement(DownloadGrid, source) is not DataGridRow
+                { IsSelected: true, Item: DownloadRow { IsPackage: true } } row) return false;
+        for (var element = source; element is Visual && element != row; element = VisualTreeHelper.GetParent(element))
+            if (element is ButtonBase) return false;
+        return true;
+    }
+
     private void DownloadGridDoubleClick(object sender, MouseButtonEventArgs e)
     {
-        if (e.ChangedButton != MouseButton.Left) return;
-        if (FindDownloadCell(e.OriginalSource as DependencyObject) is not { } cell ||
-            cell.Column != SaveToColumn || cell.DataContext is not DownloadRow row) return;
+        if (e.ChangedButton != MouseButton.Left ||
+            FindDownloadFolderRow(e.OriginalSource as DependencyObject) is not { } row) return;
         e.Handled = true;
         try
         {
@@ -1394,6 +1436,14 @@ public partial class MainWindow : Window
         {
             Inform($"Could not open the download folder.{Environment.NewLine}{ex.Message}");
         }
+    }
+
+    private DownloadRow FindDownloadFolderRow(DependencyObject source)
+    {
+        if (source == null ||
+            ItemsControl.ContainerFromElement(DownloadGrid, source) is not DataGridRow { Item: DownloadRow row } ||
+            row.IsPackage && FindDownloadCell(source)?.Column != SaveToColumn) return null;
+        return row;
     }
 
     private void FileChanged(Package package, DownloadFile file)

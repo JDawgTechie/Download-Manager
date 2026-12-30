@@ -250,7 +250,8 @@
       IsReadOnly="True" AutoGenerateColumns="False" CanUserAddRows="False"
       CanUserResizeColumns="True" ScrollViewer.HorizontalScrollBarVisibility="Auto" ScrollViewer.VerticalScrollBarVisibility="Auto"
       CanUserSortColumns="True" Sorting="SortDownloadFiles" CanUserReorderColumns="False" SelectionMode="Extended" SelectionUnit="FullRow"
-      SelectionChanged="SelectionChanged" PreviewKeyDown="QueueKeyDown" MouseDoubleClick="DownloadGridDoubleClick"
+      SelectionChanged="SelectionChanged" PreviewKeyDown="QueueKeyDown"
+      PreviewMouseLeftButtonDown="DownloadGridPreviewMouseLeftButtonDown" MouseDoubleClick="DownloadGridDoubleClick"
       AutomationProperties.Name="Packages and files">
      <DataGrid.RowStyle>
       <Style TargetType="DataGridRow" BasedOn="{StaticResource {x:Type DataGridRow}}">
@@ -263,7 +264,7 @@
       </Style>
      </DataGrid.RowStyle>
      <DataGrid.Columns>
-      <DataGridTemplateColumn x:Name="NameColumn" Header="Name" Width="380" CanUserSort="False">
+      <DataGridTemplateColumn x:Name="NameColumn" Header="Name" Width="380" CanUserSort="True" SortMemberPath="Name">
        <DataGridTemplateColumn.CellTemplate><DataTemplate>
         <Grid>
          <Grid.ColumnDefinitions><ColumnDefinition Width="24"/><ColumnDefinition/></Grid.ColumnDefinitions>

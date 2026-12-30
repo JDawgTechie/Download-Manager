@@ -19,12 +19,23 @@ public partial class MainWindow
     private void SortDownloadFiles(object sender, DataGridSortingEventArgs e)
     {
         e.Handled = true;
-        downloadSortDirection = sortedDownloadColumn == e.Column && downloadSortDirection == ListSortDirection.Ascending
-            ? ListSortDirection.Descending : ListSortDirection.Ascending;
-        if (sortedDownloadColumn != null) sortedDownloadColumn.SortDirection = null;
-        sortedDownloadColumn = e.Column;
-        sortedDownloadColumn.SortDirection = downloadSortDirection;
+        if (e.Column.Header is not string header) return;
+        bool descending = sortedDownloadColumn == e.Column
+            ? downloadSortDirection == ListSortDirection.Ascending
+            : settings.DownloadGridSortDescending.TryGetValue(header, out bool saved) && saved;
+        SetDownloadSort(e.Column, descending);
+        settings.DownloadGridSortColumn = header;
+        settings.DownloadGridSortDescending[header] = descending;
         ApplyDownloadSort();
+        SaveSettings();
+    }
+
+    private void SetDownloadSort(DataGridColumn column, bool descending)
+    {
+        if (sortedDownloadColumn != null) sortedDownloadColumn.SortDirection = null;
+        sortedDownloadColumn = column;
+        downloadSortDirection = descending ? ListSortDirection.Descending : ListSortDirection.Ascending;
+        sortedDownloadColumn.SortDirection = downloadSortDirection;
     }
 
     private IEnumerable<DownloadRow> SortFileRows(IEnumerable<DownloadRow> files)
@@ -33,6 +44,7 @@ public partial class MainWindow
             downloadSortDirection == ListSortDirection.Ascending
                 ? files.OrderBy(key, comparer) : files.OrderByDescending(key, comparer);
 
+        if (sortedDownloadColumn == NameColumn) return Order(row => row.File.Name, StringComparer.CurrentCultureIgnoreCase);
         if (sortedDownloadColumn == SizeColumn) return Order(row => row.File.Size);
         if (sortedDownloadColumn == StatusColumn) return Order(row => row.Status, StringComparer.CurrentCulture);
         if (sortedDownloadColumn == EtaColumn) return Order(row => row.FileEtaSeconds);
@@ -65,14 +77,18 @@ public partial class MainWindow
     private void InitializeDownloadColumns()
     {
         var widths = settings.DownloadGridColumnWidths ??= new Dictionary<string, double>();
+        var sortDirections = settings.DownloadGridSortDescending ??= new Dictionary<string, bool>();
         foreach (var column in DownloadGrid.Columns)
         {
             if (column.Header is not string header) continue;
+            if (column.CanUserSort && header == settings.DownloadGridSortColumn)
+                SetDownloadSort(column, sortDirections.TryGetValue(header, out bool descending) && descending);
             if (!widths.TryGetValue(header, out double width) && column == NameColumn)
                 width = settings.DownloadNameColumnWidth;
             if (width > 0 && !double.IsInfinity(width))
                 column.Width = new DataGridLength(width);
         }
+        if (sortedDownloadColumn == null) SetDownloadSort(NameColumn, false);
 
         var headerPadding = (Thickness)FindResource("GridHeaderPadding");
         var cellPadding = (Thickness)FindResource("GridCellPadding");

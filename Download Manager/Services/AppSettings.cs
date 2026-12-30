@@ -91,6 +91,8 @@ public sealed class AppSettings
     public double TypesWidth { get; set; }
     public double DownloadNameColumnWidth { get; set; }
     public Dictionary<string, double> DownloadGridColumnWidths { get; set; } = new();
+    public string DownloadGridSortColumn { get; set; } = nameof(DownloadRow.Name);
+    public Dictionary<string, bool> DownloadGridSortDescending { get; set; } = new();
     public sealed class ChartWindowPlacement
     {
         public double Left { get; set; }

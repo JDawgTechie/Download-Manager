@@ -1100,7 +1100,7 @@ public partial class MainWindow
         {
             if (!package.Files.Any(f => f.State != TransferState.Complete || failed.ContainsKey(f)))
                 RemoveDownloadPackage(package);
-            else RefreshPackageRows(package, false, selectPackageWhenEmpty: false);
+            else RefreshPackageRows(package, false);
         }
         UpdateSelection();
         UpdateTransfers();

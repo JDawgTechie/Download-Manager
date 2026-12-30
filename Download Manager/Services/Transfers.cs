@@ -17,14 +17,15 @@ internal sealed partial class Transfers
     private readonly Discovery discovery;
     private readonly Func<Package, DownloadFile, SavedAccount> accountFor;
     private readonly Func<SavedAccount[]> newsAccounts;
-    private readonly IReadOnlyList<Package> packages;
+    private readonly Func<IEnumerable<DownloadFile>> filesInDownloadOrder;
     private readonly Dictionary<DownloadFile, Work> pending = new();
     private readonly Dictionary<DownloadFile, Work> active = new();
 
-    internal Transfers(Discovery discovery, Func<Package, DownloadFile, SavedAccount> accountFor, IReadOnlyList<Package> packages,
+    internal Transfers(Discovery discovery, Func<Package, DownloadFile, SavedAccount> accountFor,
+        Func<IEnumerable<DownloadFile>> filesInDownloadOrder,
         int limit = AppSettings.DefaultSimultaneousDownloads, Func<SavedAccount[]> newsAccounts = null)
     {
-        (this.discovery, this.accountFor, this.packages) = (discovery, accountFor, packages);
+        (this.discovery, this.accountFor, this.filesInDownloadOrder) = (discovery, accountFor, filesInDownloadOrder);
         this.newsAccounts = newsAccounts;
         concurrencyLimit = Math.Max(1, Math.Min(AppSettings.MaximumSimultaneousDownloads, limit));
     }
@@ -103,7 +104,7 @@ internal sealed partial class Transfers
             .Where(work => work.HttpHost.Length != 0 && work.HttpFileLimit > 0)
             .GroupBy(work => work.HttpHost, StringComparer.OrdinalIgnoreCase)
             .ToDictionary(group => group.Key, group => group.Min(work => work.HttpFileLimit), StringComparer.OrdinalIgnoreCase);
-        foreach (var file in packages.SelectMany(package => package.Files))
+        foreach (var file in filesInDownloadOrder())
         {
             if (!pending.TryGetValue(file, out var work)) continue;
             if (!limits.TryGetValue(work.HttpHost, out int limit) || activeByHost[work.HttpHost].Count() < limit)
