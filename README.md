@@ -25,6 +25,12 @@ For NZBs, choose an enabled Usenet account. For torrents, choose an enabled TorB
 
 When a site requires verification in your browser, follow the instructions shown by Download Manager.
 
+### Per-Site Connection Settings
+
+After adding a group to the queue, open **Settings** and choose its site under **Per-Site Connection Settings**. New profiles start with one simultaneous download and one chunk per download. Each site saves its own settings, so you can tune one site while keeping your preferred settings for others.
+
+**Simultaneous Downloads** sets how many files from that site can run at once. **Chunks per Download** sets how many parts of a file the app can request in parallel when the server supports it. The **# Conn.** column shows active file connections and group totals. Use **Peak overlap on completed downloads** in Settings to see which combinations have worked for the selected site.
+
 ## Requirements
 
 ### Requirements to run the application

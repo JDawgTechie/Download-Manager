@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.2
+
+### Per-Site Connection Settings
+
+- Set **Simultaneous Downloads** and **Chunks per Download** independently for each site. Adding the first group from a site creates a saved profile with one download and one chunk per file.
+- Sites with queued files appear at the top of the profile list, separated from other saved sites. Each section is sorted alphabetically. Adding a group selects its site, and reopening Settings keeps your current selection.
+- Increasing the simultaneous-download setting can start more queued files immediately. Changes to the chunk setting apply as downloads start.
+- **Peak overlap on completed downloads** records which combinations of simultaneous files and active chunks led to successful downloads, so you can see what has worked for that site.
+
+### Download queue
+
+- The new **# Conn.** column shows how many connections are actively carrying data for each file and the total for each group. File activity also explains when a transfer uses one stream or has fewer ranges left to resume.
+- Delete an active file or group directly from the queue. After confirmation, Download Manager stops the selected jobs and then removes them. Delete buttons use the destructive color.
+- When you choose to remove downloaded files from disk, an empty download folder is cleaned up. Folders that still contain files or subfolders are kept.
+
 ## 1.1.2
 
 - Sort files within each group by Name or Size. Name defaults to A–Z, and the app remembers the selected column and each column's sort direction between launches.

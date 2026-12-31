@@ -145,7 +145,7 @@ internal sealed partial class Discovery
             var file = package.Files.Last();
             file.RelativeFolder = parts.Count == 0 ? null : Path.Combine(parts.ToArray());
             file.FFilePage = new PublishedFilePage(TransferIt, stable, null, protectedProof);
-            file.HttpPolicy = new SavedHttpPolicy(true, true, 0, MaximumChunks: 5);
+            file.HttpPolicy = new SavedHttpPolicy(true, true, 0);
         }
         return package.Files.Count > 0 ? package : null;
     }
@@ -164,7 +164,7 @@ internal sealed partial class Discovery
             Url = address, Name = legacy.Name, Size = legacy.Size, Checksum = QueuedChecksum(legacy, properties),
             Category = legacy.Category, RelativeFolder = legacy.RelativeFolder,
             FFilePage = new PublishedFilePage(TransferIt, address, null, proof == null ? null : SavedAccount.ProtectValue(proof)),
-            HttpPolicy = new SavedHttpPolicy(true, true, 0, MaximumChunks: 5)
+            HttpPolicy = new SavedHttpPolicy(true, true, 0)
         };
     }
 

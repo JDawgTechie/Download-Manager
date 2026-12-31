@@ -103,6 +103,7 @@ public partial class MainWindow
             (SizeColumn, row => row.Size, textInset, fontSize),
             (StatusColumn, row => row.Status, textInset, fontSize),
             (SpeedColumn, row => row.Speed, textInset, fontSize),
+            (ConnectionsColumn, row => row.Connections, textInset, fontSize),
             (EtaColumn, row => row.Eta, textInset, fontSize),
             (DownloadedColumn, row => row.Loaded, textInset, fontSize),
             (ProgressColumn, row => row.ShowProgress ? "100%" : "", cellInset, 11),

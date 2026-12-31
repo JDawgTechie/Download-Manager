@@ -56,7 +56,7 @@ public partial class MainWindow
                 var completed = results.ToDictionary(result => result.Id, StringComparer.Ordinal);
                 foreach (var item in group)
                 {
-                    if (!packages.Contains(item.Package) || !item.Package.Files.Contains(item.File)) continue;
+                    if (removingDownloads.Contains(item.File) || !packages.Contains(item.Package) || !item.Package.Files.Contains(item.File)) continue;
                     if (!completed.TryGetValue(PendingCloudId(item.File), out var result))
                     {
                         SetCloudTransferError(item.Package, item.File, null);

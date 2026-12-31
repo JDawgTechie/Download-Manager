@@ -32,10 +32,10 @@ internal sealed partial class Transfers
 
     private async Task<long> DownloadHttp(DownloadFile file, string partial, SavedAccount account, int chunks,
         IProgress<(long, long?, double, bool)> progress, IProgress<AccountTransferStatus> accountStatus,
-        Action<string> activity, CancellationToken token)
+        Action<string> activity, CancellationToken token, Work work)
     {
-        if (file.FireFile != null) return await DownloadFireFile(file, partial, progress, accountStatus, activity, token);
-        long bytes = await DownloadHttpContent(file, partial, account, chunks, progress, accountStatus, activity, token);
+        if (file.FireFile != null) return await DownloadFireFile(file, partial, chunks, progress, accountStatus, activity, token, work);
+        long bytes = await DownloadHttpContent(file, partial, account, chunks, progress, accountStatus, activity, token, work);
         if (file.FilemailArchive == true || Discovery.IsFilebinZip(file.Url) || Discovery.IsMailCloudArchive(file.Url))
         {
             using var input = File.OpenRead(partial);
@@ -47,38 +47,43 @@ internal sealed partial class Transfers
 
     private async Task<long> DownloadHttpContent(DownloadFile file, string partial, SavedAccount account, int chunks,
         IProgress<(long, long?, double, bool)> progress, IProgress<AccountTransferStatus> accountStatus,
-        Action<string> activity, CancellationToken token, string contentTag = null, Uri mirror = null)
+        Action<string> activity, CancellationToken token, Work work, string contentTag = null, Uri mirror = null)
     {
         RecoverHttpReplacement(partial);
         long? expected = file.HasEstimatedSize ? null : file.Size;
         bool canResume = file.HttpPolicy?.Resume != false;
-        int connectionLimit = file.HttpPolicy?.Parallel == false ? 1 : Math.Max(1,
-            file.HttpPolicy?.MaximumChunks is > 0 ? Math.Min(chunks, file.HttpPolicy.MaximumChunks) : chunks);
-        bool probeRanges = file.SwissTransferFile == null && file.HttpPolicy?.ProbeRanges != false;
+        bool probeRanges = file.BookPage == null && file.HttpPolicy?.UsePost != true &&
+            (chunks > 1 || (file.SwissTransferFile == null && file.HttpPolicy?.ProbeRanges != false));
         var saved = canResume ? ReadResumeMap(partial, commitPending: true) : null;
         if (saved != null && saved.FtpModifiedTicks == null && string.Equals(saved.Checksum, file.Checksum, StringComparison.OrdinalIgnoreCase) &&
             (contentTag == null || contentTag == saved.Tag) &&
             (!expected.HasValue || expected == saved.Total))
         {
             activity($"Resuming from {Display.Bytes(saved.Written.Sum())} saved.");
+            long rangeLength = saved.Total / saved.Written.Length;
+            int unfinishedRanges = saved.Written.Where((written, index) => written <
+                (index == saved.Written.Length - 1 ? saved.Total - index * rangeLength : rangeLength)).Count();
+            if (unfinishedRanges < chunks)
+                activity($"The saved download has {unfinishedRanges} unfinished file ranges.");
             try
             {
-                return await DownloadChunks(file, partial, account, saved, connectionLimit, progress, accountStatus, activity, token);
+                return await DownloadChunks(file, partial, account, saved, chunks, progress, accountStatus, activity, token, work);
             }
             catch (HttpRangeIntegrityException) when (!token.IsCancellationRequested)
             {
-                return await ReplaceRejectedHttpPartial(file, partial, account, progress, accountStatus, activity, token,
+                return await ReplaceRejectedHttpPartial(file, partial, account, progress, accountStatus, activity, token, work,
                     "The resumed file failed verification.");
             }
             catch (RangeRejectedException) when (!token.IsCancellationRequested)
             {
                 if (saved.Written.Any(written => written > 0))
-                    return await ReplaceRejectedHttpPartial(file, partial, account, progress, accountStatus, activity, token);
+                    return await ReplaceRejectedHttpPartial(file, partial, account, progress, accountStatus, activity, token, work);
+                work.ObservedConnections.Clear();
                 activity("The server no longer accepts the saved ranges. Checking the current file.");
             }
         }
         ResetPartial(partial);
-        if (canResume && file.BookPage == null && probeRanges)
+        if (canResume && probeRanges)
         {
             long? length = null;
             EntityTagHeaderValue validator = null;
@@ -87,7 +92,10 @@ internal sealed partial class Transfers
             using (var probe = await discovery.OpenHttp(file, account, accountStatus.Report, token, new RangeHeaderValue(0, 0), activity: activity))
             {
                 if (probe.StatusCode == HttpStatusCode.OK)
-                    return await ReadWholeFile(probe, file, partial, progress, token);
+                {
+                    activity("The server returned the whole file to the range probe. Downloading it on one connection.");
+                    return await ReadWholeFile(probe, file, partial, progress, token, work);
+                }
 
                 if (!RangeWasRejected(probe))
                 {
@@ -105,7 +113,7 @@ internal sealed partial class Transfers
             if (length is long total && total > 0 &&
                 (validator != null || CanVerifyChecksum(file.Checksum)))
             {
-                int count = (int)Math.Max(1, Math.Min(connectionLimit, total / MinimumChunkBytes));
+                int count = (int)Math.Max(1, Math.Min(chunks, total / MinimumChunkBytes));
                 var map = new ResumeMap
                 {
                     Total = total, Tag = validator?.ToString(), Checksum = file.Checksum, Written = new long[count],
@@ -120,7 +128,7 @@ internal sealed partial class Transfers
                 try
                 {
                     activity(count == 1 ? "Requesting a resumable file stream." : $"Requesting {count} resumable file ranges.");
-                    return await DownloadChunks(file, partial, account, map, connectionLimit, progress, accountStatus, activity, token);
+                    return await DownloadChunks(file, partial, account, map, chunks, progress, accountStatus, activity, token, work);
                 }
                 catch (HttpRangeIntegrityException error)
                 {
@@ -129,24 +137,28 @@ internal sealed partial class Transfers
                 catch (RangeRejectedException) when (!token.IsCancellationRequested)
                 {
                     if (map.Written.Any(written => written > 0))
-                        return await ReplaceRejectedHttpPartial(file, partial, account, progress, accountStatus, activity, token);
+                        return await ReplaceRejectedHttpPartial(file, partial, account, progress, accountStatus, activity, token, work);
+                    work.ObservedConnections.Clear();
                     activity("The server rejected a file range. Requesting the full file.");
                     ResetPartial(partial);
                     progress.Report((0, file.Size, 0, false));
                 }
             }
+            else if (length is > 0)
+                activity("The range response had no usable file validator or checksum. Downloading on one connection.");
         }
 
         using var wholeConnection = new Connection(this);
         activity($"Requesting the full file from {file.Url.Host}.");
         using var response = await discovery.OpenHttp(file, account, accountStatus.Report, token, activity: activity);
-        return await ReadWholeFile(response, file, partial, progress, token, checkpointFullResponse: canResume && !probeRanges);
+        return await ReadWholeFile(response, file, partial, progress, token, work, checkpointFullResponse: canResume && !probeRanges);
     }
 
     private async Task<long> ReplaceRejectedHttpPartial(DownloadFile file, string partial, SavedAccount account,
         IProgress<(long, long?, double, bool)> progress, IProgress<AccountTransferStatus> accountStatus,
-        Action<string> activity, CancellationToken token, string reason = "The server rejected a file range.")
+        Action<string> activity, CancellationToken token, Work work, string reason = "The server rejected a file range.")
     {
+        work.ObservedConnections.Clear();
         string replacement = partial + ".retry";
         string mapPath = partial + ".json";
         activity(reason + " Keeping the saved bytes while requesting the full file.");
@@ -155,7 +167,7 @@ internal sealed partial class Transfers
         {
             using var connection = new Connection(this);
             using var response = await discovery.OpenHttp(file, account, accountStatus.Report, token, activity: activity);
-            long bytes = await ReadWholeFile(response, file, replacement, progress, token);
+            long bytes = await ReadWholeFile(response, file, replacement, progress, token, work);
             token.ThrowIfCancellationRequested();
             File.Move(mapPath, mapPath + ".retry");
             File.Replace(replacement, partial, null);
@@ -185,7 +197,7 @@ internal sealed partial class Transfers
         IOException("The replacement file could not be verified. The saved download is still available.", error);
 
     private async Task<long> ReadWholeFile(HttpResponseMessage response, DownloadFile file, string partial,
-        IProgress<(long, long?, double, bool)> progress, CancellationToken token, bool checkpointFullResponse = false)
+        IProgress<(long, long?, double, bool)> progress, CancellationToken token, Work work, bool checkpointFullResponse = false)
     {
         response.EnsureSuccessStatusCode();
         if (response.StatusCode == HttpStatusCode.PartialContent) throw new InvalidDataException("The server returned only part of the file.");
@@ -202,12 +214,12 @@ internal sealed partial class Transfers
             if (tag != null || CanVerifyChecksum(file.Checksum))
                 map = new ResumeMap { Total = expected.Value, Tag = tag, Checksum = file.Checksum, Written = new long[1] };
         }
-        return await CopyVerified(stream, partial, expected, file.Checksum, progress, token, map);
+        return await CopyVerified(stream, partial, expected, file.Checksum, progress, token, map, work);
     }
 
     private async Task<long> DownloadChunks(DownloadFile file, string partial, SavedAccount account, ResumeMap map, int connectionLimit,
         IProgress<(long, long?, double, bool)> progress,
-        IProgress<AccountTransferStatus> accountStatus, Action<string> activity, CancellationToken token)
+        IProgress<AccountTransferStatus> accountStatus, Action<string> activity, CancellationToken token, Work work)
     {
         int count = map.Written.Length;
         long total = map.Total;
@@ -276,6 +288,7 @@ internal sealed partial class Transfers
 
                     try
                     {
+                        using var payload = work.ReadPayload();
                         await CopyBytes(input, output, returnedEnd - start + 1, (_, size, _) =>
                         {
                             written += size;

@@ -21,7 +21,8 @@ public partial class MainWindow : Window
     private readonly Discovery discovery = new();
     private readonly Transfers transfers;
     private readonly CancellationTokenSource lifetime = new();
-    private readonly Dictionary<DownloadFile, CancellationTokenSource> crawlerRetries = new();
+    private readonly Dictionary<DownloadFile, (CancellationTokenSource Cancellation, TaskCompletionSource<bool> Completion)> crawlerRetries = new();
+    private readonly HashSet<DownloadFile> removingDownloads = new();
     private readonly ObservableCollection<DownloadRow> rows = new();
     private readonly List<Package> packages = new();
     private readonly HashSet<string> queuedPackageIdentities = new(StringComparer.Ordinal);
@@ -45,6 +46,7 @@ public partial class MainWindow : Window
     private bool updatingProperties;
     private bool rebuilding;
     private bool closingAfterStop;
+    private bool closeAfterRemoval;
     private int discovering;
     private Size fileTypesContentSize;
     private double minimumWindowWidth;
@@ -100,21 +102,11 @@ public partial class MainWindow : Window
         minimumWindowWidth = MinWidth;
         minimumWindowHeight = MinHeight;
         minimumPropertiesHeight = PropertiesRow.MinHeight;
-        settings.SimultaneousDownloads = settings.SimultaneousDownloads < 1
-            ? AppSettings.DefaultSimultaneousDownloads
-            : Math.Min(settings.SimultaneousDownloads, AppSettings.MaximumSimultaneousDownloads);
-        settings.ChunksPerDownload = Math.Max(1, Math.Min(settings.ChunksPerDownload, AppSettings.MaximumChunksPerDownload));
-        SimultaneousDownloadsSlider.Maximum = AppSettings.MaximumSimultaneousDownloads;
-        SimultaneousDownloadsSlider.Value = settings.SimultaneousDownloads;
-        ChunksPerDownloadSlider.Maximum = AppSettings.MaximumChunksPerDownload;
-        ChunksPerDownloadSlider.Value = settings.ChunksPerDownload;
-        transfers = new Transfers(discovery, AccountFor, FilesInDownloadOrder, settings.SimultaneousDownloads,
+        transfers = new Transfers(discovery, AccountFor, FilesInDownloadOrder, settings.ConnectionLimitsFor,
             () => settings.Accounts.Where(Discovery.IsNativeUsenetAccount).ToArray());
-        transfers.SetChunkLimit(settings.ChunksPerDownload);
-        DragCompletedEventHandler saveLimits = (_, _) => ApplyTransferLimit();
-        SimultaneousDownloadsSlider.AddHandler(Thumb.DragCompletedEvent, saveLimits);
-        ChunksPerDownloadSlider.AddHandler(Thumb.DragCompletedEvent, saveLimits);
         transfers.FileChanged += FileChanged;
+        transfers.SiteDownloadCompleted += RecordSiteDownload;
+        InitializeSiteConnectionSettings();
         DownloadGrid.ItemsSource = rows;
         InitializeDownloadColumns();
         AccountGrid.ItemsSource = settings.Accounts;
@@ -391,7 +383,7 @@ public partial class MainWindow : Window
                         packages.Add(package);
                         excluded.Add(package, new HashSet<FileCategory>(package.Files.Select(file => file.Category)
                             .Where(category => !settings.IncludesFileType(category))));
-                        AddRows(package);
+                        AddRows(package, selectSiteProfile: true);
                         UpdateDownloadColumnMinimums();
                         found += package.Files.Count;
                         added++;
@@ -501,6 +493,7 @@ public partial class MainWindow : Window
         foreach (var row in rows.Where(row => row.Package == package).ToArray()) rows.Remove(row);
         packages.Remove(package);
         excluded.Remove(package);
+        RefreshOpenSiteProfiles();
         if (package.QueueIdentity == null) return;
 
         queuedPackageIdentities.Remove(package.QueueIdentity);
@@ -776,13 +769,14 @@ public partial class MainWindow : Window
         package.Files.Any(file => file.HasPendingCloudTransfer) ? Enumerable.Empty<DownloadFile>() :
             VisibleFiles(package).Where(file => !file.Offline && (!file.DisabledByCrawler || file.Busy));
 
-    private void AddRows(Package package)
+    private void AddRows(Package package, bool selectSiteProfile = false)
     {
         rows.Add(new DownloadRow(package, () => VisibleDownloadFiles(package)
             .Concat(package.Files.Where(file => file.State == TransferState.Complete))));
-        if (!package.Expanded) return;
-        foreach (var row in OrderedFileRows(package))
-            rows.Add(row);
+        if (package.Expanded)
+            foreach (var row in OrderedFileRows(package))
+                rows.Add(row);
+        UpdateQueuedSiteProfiles(package, selectSiteProfile);
     }
 
     private IEnumerable<DownloadRow> OrderedFileRows(Package package) =>
@@ -824,6 +818,7 @@ public partial class MainWindow : Window
         packageRow.Refresh();
         UpdateDownloadColumnMinimums();
         UpdateSelection();
+        UpdateQueuedSiteProfiles(package);
     }
 
     private void SelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -1089,9 +1084,9 @@ public partial class MainWindow : Window
     }
 
     private IEnumerable<(Package Package, DownloadFile File)> DownloadTargets() =>
-        DownloadGrid.SelectedItems.Count == 0
-            ? packages.SelectMany(package => VisibleDownloadFiles(package).Select(file => (package, file)))
-            : SelectedFiles(forDownload: true);
+        (DownloadGrid.SelectedItems.Count == 0
+            ? packages.SelectMany(package => VisibleDownloadFiles(package).Select(file => (Package: package, File: file)))
+            : SelectedFiles(forDownload: true)).Where(item => !removingDownloads.Contains(item.File));
 
     private void ExpandClick(object sender, RoutedEventArgs e)
     {
@@ -1314,7 +1309,8 @@ public partial class MainWindow : Window
         }
 
         using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
-        crawlerRetries.Add(file, cancellation);
+        var completion = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        crawlerRetries.Add(file, (cancellation, completion));
         file.State = TransferState.Queued;
         file.Error = null;
         UpdateTransfers();
@@ -1358,30 +1354,34 @@ public partial class MainWindow : Window
         finally
         {
             crawlerRetries.Remove(file);
+            completion.TrySetResult(true);
             if (!lifetime.IsCancellationRequested) UpdateTransfers();
         }
+    }
+
+    private Task StopCrawlerRetry(DownloadFile file)
+    {
+        if (!crawlerRetries.TryGetValue(file, out var retry)) return Task.CompletedTask;
+        file.State = TransferState.Stopping;
+        retry.Cancellation.Cancel();
+        return retry.Completion.Task;
     }
 
     private void StopClick(object sender, RoutedEventArgs e)
     {
         var selected = SelectedFiles(true).Select(item => item.File).ToArray();
-        foreach (var file in selected)
-        {
-            if (!crawlerRetries.TryGetValue(file, out var cancellation)) continue;
-            file.State = TransferState.Stopping;
-            cancellation.Cancel();
-        }
+        foreach (var file in selected) _ = StopCrawlerRetry(file);
         transfers.Stop(selected);
         downloadColumnMinimumsDirty = true;
         UpdateTransfers();
         DownloadGrid.Focus();
     }
 
-    private void QueueKeyDown(object sender, KeyEventArgs e)
+    private async void QueueKeyDown(object sender, KeyEventArgs e)
     {
         if (e.Key != Key.Delete || editingRow == null) return;
         e.Handled = true;
-        DeleteSelection();
+        if (!e.IsRepeat) await DeleteSelection();
     }
 
     private void DownloadRowBringIntoView(object sender, RequestBringIntoViewEventArgs e)
@@ -1452,8 +1452,10 @@ public partial class MainWindow : Window
         {
             var row = rows.FirstOrDefault(r => r.File == file);
             if (row != null) rows.Remove(row);
+            RefreshOpenSiteProfiles();
         }
         if (file.State == TransferState.Complete
+            && !package.Files.Any(removingDownloads.Contains)
             && !package.Files.Any(f => f.Busy || f.State is TransferState.Failed or TransferState.Stopped)
             && !VisibleDownloadFiles(package).Any())
             RemoveDownloadPackage(package);
@@ -1683,6 +1685,12 @@ public partial class MainWindow : Window
 
     protected override void OnClosing(CancelEventArgs e)
     {
+        if (removingDownloads.Count > 0)
+        {
+            e.Cancel = true;
+            closeAfterRemoval = true;
+            return;
+        }
         if (transfers != null && transfers.ActiveCount > 0)
         {
             e.Cancel = true;

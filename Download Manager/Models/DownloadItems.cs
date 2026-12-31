@@ -162,6 +162,7 @@ internal sealed class DownloadFile
     public DownloadFile() { }
     private double reportedSpeed;
     private long speedReportedAt;
+    private int activePayloadConnections;
 
     public string Name { get; set; }
     public Uri Url { get; set; }
@@ -358,6 +359,11 @@ internal sealed class DownloadFile
     public string ArchiveAccountName { get; set; }
     public BoxShareDownload BoxShareFile { get; set; }
     public long Received { get; set; }
+    internal int ActivePayloadConnections
+    {
+        get => Volatile.Read(ref activePayloadConnections);
+        set => Volatile.Write(ref activePayloadConnections, value);
+    }
     public double Speed
     {
         get => State == TransferState.Downloading && reportedSpeed > 0
@@ -665,6 +671,21 @@ internal sealed class DownloadRow : INotifyPropertyChanged
     public long Received => IsPackage ? Package.Files.Sum(f => f.Received) : File.Received;
     public double SpeedValue => IsPackage ? Package.Files.Sum(f => f.Speed) : File.Speed;
     public string Speed => SpeedValue > 0 ? Display.Bytes(SpeedValue) + "/s" : "—";
+    public string Connections
+    {
+        get
+        {
+            if (!IsPackage)
+            {
+                int active = File.ActivePayloadConnections;
+                return active > 0 || File.State is TransferState.Downloading or TransferState.Stopping ? active.ToString() : "—";
+            }
+
+            int total = Package.Files.Sum(file => file.ActivePayloadConnections);
+            return total > 0 || Package.Files.Any(file => file.State is TransferState.Downloading or TransferState.Stopping)
+                ? total.ToString() : "—";
+        }
+    }
     public double? FileEtaSeconds
     {
         get

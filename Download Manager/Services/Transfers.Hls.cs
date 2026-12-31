@@ -45,7 +45,7 @@ internal sealed partial class Transfers
     }
 
     private async Task<long> DownloadSegmentedMedia(MediaSequence sequence, string partial,
-        IProgress<(long, long?, double, bool)> progress, Action<string> activity, CancellationToken token)
+        IProgress<(long, long?, double, bool)> progress, Action<string> activity, CancellationToken token, Work work)
     {
         string marker = partial + ".hls.json";
         var saved = sequence.Resumable ? ReadSegmentCheckpoint(partial, commitPending: true) : null;
@@ -79,8 +79,8 @@ internal sealed partial class Transfers
                 if (separate && index == 0)
                 {
                     activity("Combining the video and audio track headers.");
-                    var combined = FragmentedMp4.Combine(await ReadMediaInitialization(part, keys, token),
-                        await ReadMediaInitialization(sequence.AudioInitialization, keys, token), subtitles,
+                    var combined = FragmentedMp4.Combine(await ReadMediaInitialization(part, keys, token, work),
+                        await ReadMediaInitialization(sequence.AudioInitialization, keys, token, work), subtitles,
                         sequence.SubtitleLanguage, sequence.SubtitleName);
                     await output.WriteAsync(combined.Initialization, 0, combined.Initialization.Length, token);
                     bytes = combined.Initialization.Length;
@@ -89,7 +89,7 @@ internal sealed partial class Transfers
                 }
                 else if (subtitles && index == 0)
                 {
-                    var combined = FragmentedMp4.AddSubtitleTrack(await ReadMediaInitialization(part, keys, token),
+                    var combined = FragmentedMp4.AddSubtitleTrack(await ReadMediaInitialization(part, keys, token, work),
                         sequence.SubtitleLanguage, sequence.SubtitleName);
                     await output.WriteAsync(combined.Initialization, 0, combined.Initialization.Length, token);
                     bytes = combined.Initialization.Length;
@@ -106,7 +106,7 @@ internal sealed partial class Transfers
                             progress.Report((current, null, (current - lastBytes) / (elapsed - lastUpdate), false));
                             lastUpdate = elapsed;
                             lastBytes = current;
-                        }, token);
+                        }, token, work);
                     if (sequence.TransportStream)
                         CheckTransportSegment(output, offset, bytes);
                     else if (!sequence.ByteChunks)
@@ -133,7 +133,7 @@ internal sealed partial class Transfers
             if (subtitles)
             {
                 activity("Adding the selected subtitle track.");
-                var cues = await ReadSubtitlePlaylist(sequence.SubtitleParts, sequence.SubtitleHasHeaderPart, keys, token);
+                var cues = await ReadSubtitlePlaylist(sequence.SubtitleParts, sequence.SubtitleHasHeaderPart, keys, token, work);
                 var samples = BuildSubtitleSamples(cues, 0);
                 byte[] subtitle = FragmentedMp4.SubtitleFragment(checked(saved.Fragment + 1), samples, separate ? 3u : saved.SubtitleId);
                 output.Position = saved.Bytes;
@@ -163,13 +163,13 @@ internal sealed partial class Transfers
         file.Position = offset + bytes;
     }
 
-    private async Task<long> WriteTransportMp4(string partial, string publishing, MediaSequence sequence, CancellationToken token)
+    private async Task<long> WriteTransportMp4(string partial, string publishing, MediaSequence sequence, CancellationToken token, Work work)
     {
         HashSet<SubtitleCue> cues = null;
         if (sequence.SubtitleParts != null)
         {
             var keys = new Dictionary<HlsKey, byte[]>();
-            try { cues = await ReadSubtitlePlaylist(sequence.SubtitleParts, sequence.SubtitleHasHeaderPart, keys, token); }
+            try { cues = await ReadSubtitlePlaylist(sequence.SubtitleParts, sequence.SubtitleHasHeaderPart, keys, token, work); }
             finally { foreach (byte[] key in keys.Values) Array.Clear(key, 0, key.Length); }
         }
         return await Task.Run(() =>
@@ -185,15 +185,15 @@ internal sealed partial class Transfers
     }
 
     private async Task<byte[]> ReadMediaInitialization(MediaPart part, Dictionary<HlsKey, byte[]> keys,
-        CancellationToken token)
+        CancellationToken token, Work work)
     {
         using var output = new MemoryStream();
-        await CopyMediaPart(part, output, keys, 8 * 1024 * 1024, null, token);
+        await CopyMediaPart(part, output, keys, 8 * 1024 * 1024, null, token, work);
         return output.ToArray();
     }
 
     private async Task<long> CopyMediaPart(MediaPart part, Stream output, Dictionary<HlsKey, byte[]> keys,
-        int? maximum, Action<byte[], int, long> report, CancellationToken token)
+        int? maximum, Action<byte[], int, long> report, CancellationToken token, Work work)
     {
         using var connection = new Connection(this);
         using var cipher = part.Key == null ? null : await CreateHlsDecryptor(part, keys, token);
@@ -207,12 +207,13 @@ internal sealed partial class Transfers
         var decrypting = cipher == null ? null : new CryptoStream(output, cipher, CryptoStreamMode.Write, true);
         try
         {
-            await CopyBytes(input, decrypting ?? output, length, (buffer, size, received) =>
-            {
-                if (received > maximum + (cipher == null ? 0 : 16))
-                    throw new InvalidDataException("The MP4 initialization data is too large.");
-                report?.Invoke(buffer, size, output.Position - start);
-            }, token);
+            using (work.ReadPayload())
+                await CopyBytes(input, decrypting ?? output, length, (buffer, size, received) =>
+                {
+                    if (received > maximum + (cipher == null ? 0 : 16))
+                        throw new InvalidDataException("The MP4 initialization data is too large.");
+                    report?.Invoke(buffer, size, output.Position - start);
+                }, token);
             decrypting?.FlushFinalBlock();
         }
         catch (CryptographicException ex)

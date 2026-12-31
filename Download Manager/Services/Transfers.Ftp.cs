@@ -7,7 +7,7 @@ namespace DownloadManager;
 internal sealed partial class Transfers
 {
     private async Task<long> DownloadFtp(DownloadFile file, string partial,
-        IProgress<(long, long?, double, bool)> progress, Action<string> activity, CancellationToken token)
+        IProgress<(long, long?, double, bool)> progress, Action<string> activity, CancellationToken token, Work work)
     {
         var (length, stamp) = await FtpIdentity(file.Url, file.FtpUseTls, token);
         long? expected = file.HasEstimatedSize ? null : file.Size;
@@ -22,7 +22,7 @@ internal sealed partial class Transfers
             activity($"Resuming FTP from {Display.Bytes(offset)} saved.");
             try
             {
-                await ReceiveFtp(file.Url, partial, saved, progress, token);
+                await ReceiveFtp(file.Url, partial, saved, progress, token, work);
                 await VerifyFtp(file, partial, saved, progress, token);
                 return saved.Total;
             }
@@ -37,6 +37,7 @@ internal sealed partial class Transfers
                 activity("The resumed FTP file failed verification. Requesting the full file.");
             }
 
+            work.ObservedConnections.Clear();
             (length, stamp) = await FtpIdentity(file.Url, file.FtpUseTls, token);
             if (length.HasValue && expected.HasValue && expected != length)
                 throw new InvalidDataException("The FTP file size changed. Find the file again before downloading.");
@@ -51,7 +52,7 @@ internal sealed partial class Transfers
                 Total = total, FtpModifiedTicks = stamp ?? 0, FtpUseTls = file.FtpUseTls, Checksum = file.Checksum,
                 Origin = origin, Written = new long[1]
             };
-            await ReceiveFtp(file.Url, partial, current, progress, token);
+            await ReceiveFtp(file.Url, partial, current, progress, token, work);
             await VerifyFtp(file, partial, current, progress, token);
             return total;
         }
@@ -61,11 +62,11 @@ internal sealed partial class Transfers
         using var cancel = token.Register(request.Abort);
         using var whole = (FtpWebResponse)await request.GetResponseAsync();
         using var input = whole.GetResponseStream();
-        return await CopyVerified(input, partial, expected ?? length, file.Checksum, progress, token);
+        return await CopyVerified(input, partial, expected ?? length, file.Checksum, progress, token, work: work);
     }
 
     private async Task ReceiveFtp(Uri uri, string partial, ResumeMap map,
-        IProgress<(long, long?, double, bool)> progress, CancellationToken token)
+        IProgress<(long, long?, double, bool)> progress, CancellationToken token, Work work)
     {
         var request = Discovery.Ftp(uri, WebRequestMethods.Ftp.DownloadFile, map.FtpUseTls);
         long offset = map.Written[0];
@@ -78,6 +79,7 @@ internal sealed partial class Transfers
         using var abortOpen = timeout.Token.Register(request.Abort);
         using var response = (FtpWebResponse)await request.GetResponseAsync();
         using var input = response.GetResponseStream();
+        using var payload = work.ReadPayload();
         if (overlap > 0)
         {
             using (var saved = File.OpenRead(partial))

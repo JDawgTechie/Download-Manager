@@ -23,6 +23,7 @@ public partial class MainWindow
             if (!SaveProperties(true)) return;
             GlobalDestination.ItemsSource = settings.History.ToArray();
             GlobalDestination.Text = settings.Destination;
+            RefreshSiteProfileOrder();
         }
         else if (!ApplyGlobal(true)) return;
 
@@ -74,23 +75,6 @@ public partial class MainWindow
             if (notify) Inform(ex.Message);
             return false;
         }
-    }
-
-    private void TransferLimitChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
-    {
-        if (transfers != null && Mouse.Captured is not Thumb { IsDragging: true }) ApplyTransferLimit();
-    }
-
-    private void ApplyTransferLimit()
-    {
-        int limit = (int)SimultaneousDownloadsSlider.Value;
-        int chunks = (int)ChunksPerDownloadSlider.Value;
-        if (limit == settings.SimultaneousDownloads && chunks == settings.ChunksPerDownload) return;
-        settings.SimultaneousDownloads = limit;
-        settings.ChunksPerDownload = chunks;
-        transfers.SetChunkLimit(chunks);
-        transfers.SetConcurrencyLimit(limit);
-        SaveSettings();
     }
 
     private void AccountsResizeDelta(object sender, DragDeltaEventArgs e) => ResizeAccountsGrid(e.VerticalChange);
@@ -986,41 +970,87 @@ public partial class MainWindow
         SaveSettings();
     }
 
-    private void DeleteClick(object sender, RoutedEventArgs e) => DeleteSelection();
+    private async void DeleteClick(object sender, RoutedEventArgs e) => await DeleteSelection();
 
-    private void DeleteSelection()
+    private async Task DeleteSelection()
     {
-        RemoveSelectedDownloads();
+        await RemoveSelectedDownloads();
         if (DownloadGrid.SelectedItem != null) DownloadGrid.Focus();
     }
 
-    private void RemoveSelectedDownloads()
+    private async Task RemoveSelectedDownloads()
     {
+        if (removingDownloads.Count > 0) return;
         var selected = SelectedFiles(true, true).ToArray();
         if (selected.Length == 0) return;
         var anchor = editingRow;
         var column = DownloadGrid.CurrentColumn ?? NameColumn;
         var originalRows = rows.ToArray();
-        var selectedPackages = DownloadGrid.SelectedItems.OfType<DownloadRow>()
+        var groups = DownloadGrid.SelectedItems.OfType<DownloadRow>()
             .Where(row => row.IsPackage).Select(row => row.Package).ToHashSet();
-
-        bool RequiresStop() => selected.Any(item => item.File.Busy &&
-            (selectedPackages.Contains(item.Package) || !transfers.IsPending(item.File)));
-
-        if (RequiresStop())
-        {
-            Inform("Stop the selected downloads before deleting them.");
-            return;
-        }
-
         var onDisk = selected.Where(item => item.File.CompletedPath != null && !DownloadedFileIsMissing(item.File.CompletedPath))
             .Select(item => (item.File, Path: item.File.CompletedPath)).ToArray();
-        int links = selected.Count(x => x.File.State != TransferState.Complete);
+        int links = selected.Count(item => item.File.State != TransferState.Complete);
+        if (ConfirmDownloadRemoval(links, onDisk, selected.Any(item => item.File.Busy)) is not { } diskAction) return;
+
+        selected = selected.Where(item => !groups.Contains(item.Package) &&
+                packages.Contains(item.Package) && item.Package.Files.Contains(item.File))
+            .Concat(groups.Where(packages.Contains).SelectMany(group => group.Files.Select(file => (Package: group, File: file))))
+            .ToArray();
+        var files = selected.Select(item => item.File).ToArray();
+        removingDownloads.UnionWith(files);
+        try
+        {
+            var stopping = Task.WhenAll(transfers.StopAndWait(files), Task.WhenAll(files.Select(StopCrawlerRetry)));
+            UpdateTransfers();
+            await stopping;
+            RemoveStoppedDownloads(selected, onDisk, diskAction);
+        }
+        finally
+        {
+            removingDownloads.Clear();
+            UpdateTransfers();
+            if (closeAfterRemoval)
+            {
+                closeAfterRemoval = false;
+                _ = Dispatcher.BeginInvoke(new Action(Close));
+            }
+        }
+
+        if (DownloadGrid.SelectedItem == null && anchor != null)
+        {
+            int index = Array.IndexOf(originalRows, anchor);
+            var neighbors = originalRows.Skip(index + 1).Concat(originalRows.Take(index).Reverse());
+            var candidates = neighbors.Where(row => !anchor.IsPackage && !row.IsPackage && row.Package == anchor.Package)
+                .Concat(rows.Where(row => row.IsPackage && row.Package == anchor.Package))
+                .Concat(neighbors.Where(row => row.IsPackage));
+            var remainingRows = rows.ToDictionary(row => (row.Package, row.File));
+            foreach (var candidate in candidates)
+            {
+                if (!remainingRows.TryGetValue((candidate.Package, candidate.File), out var next)) continue;
+                DownloadGrid.SelectedItem = next;
+                DownloadGrid.ScrollIntoView(next);
+                DownloadGrid.CurrentCell = new DataGridCellInfo(next, column);
+                break;
+            }
+        }
+    }
+
+    private enum DownloadedFileAction { Keep, Recycle, Delete }
+
+    private DownloadedFileAction? ConfirmDownloadRemoval(int links, (DownloadFile File, string Path)[] onDisk, bool hasActiveJobs)
+    {
         string summary = $"{links:N0} {(links == 1 ? "link" : "links")} to remove";
         if (onDisk.Length > 0)
             summary += $" · {onDisk.Length:N0} downloaded {(onDisk.Length == 1 ? "file" : "files")} on disk";
 
         var fields = new StackPanel();
+        if (hasActiveJobs)
+            fields.Children.Add(new TextBlock
+            {
+                Text = "The selection has active download jobs. Delete will stop those jobs and remove the selection.",
+                TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 8)
+            });
         fields.Children.Add(new TextBlock { Text = summary, TextWrapping = TextWrapping.Wrap });
         ComboBox choice = null;
         if (onDisk.Length > 0)
@@ -1040,7 +1070,8 @@ public partial class MainWindow
             };
             fields.Children.Add(choice);
         }
-        var dialog = CreateDialog("Delete selection?", fields, "Remove", out Button accept);
+        var dialog = CreateDialog("Delete selection?", fields, hasActiveJobs ? "Delete" : "Remove", out Button accept);
+        accept.Style = (Style)FindResource("DestructiveButton");
         accept.Click += (_, _) => dialog.DialogResult = true;
         if (choice != null)
         {
@@ -1052,30 +1083,31 @@ public partial class MainWindow
                 if (!e.IsRepeat) dialog.DialogResult = true;
             };
         }
-        if (dialog.ShowDialog() != true) return;
+        if (dialog.ShowDialog() != true) return null;
 
-        int diskAction = choice?.SelectedIndex ?? 0;
-        if (diskAction == 2 && !Confirm("Permanently delete files?", $"Permanently delete {onDisk.Length:N0} downloaded files from disk?", "Delete files")) return;
-        if (RequiresStop())
-        {
-            Inform("A selected download started while the confirmation was open. Stop it before deleting it.");
-            return;
-        }
-        transfers.Stop(selected.Select(item => item.File).Where(transfers.IsPending));
+        var diskAction = (DownloadedFileAction)(choice?.SelectedIndex ?? 0);
+        return diskAction == DownloadedFileAction.Delete && !Confirm("Permanently delete files?",
+            $"Permanently delete {onDisk.Length:N0} downloaded files from disk?", "Delete files") ? null : diskAction;
+    }
 
+    private void RemoveStoppedDownloads((Package Package, DownloadFile File)[] selected,
+        (DownloadFile File, string Path)[] onDisk, DownloadedFileAction diskAction)
+    {
         var failed = new Dictionary<DownloadFile, string>();
-        if (diskAction > 0)
+        var deletedFileFolders = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (diskAction != DownloadedFileAction.Keep)
         {
             foreach (var item in onDisk)
             {
                 try
                 {
                     if (DownloadedFileIsMissing(item.Path)) continue;
-                    if (diskAction == 1)
+                    if (diskAction == DownloadedFileAction.Recycle)
                         FileSystem.DeleteFile(item.Path, UIOption.OnlyErrorDialogs, RecycleOption.SendToRecycleBin);
                     else File.Delete(item.Path);
                     if (!DownloadedFileIsMissing(item.Path))
                         throw new IOException("The file is still present after the delete request.");
+                    deletedFileFolders.Add(Path.GetDirectoryName(item.Path));
                 }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or OperationCanceledException
                     or System.Security.SecurityException or System.Runtime.InteropServices.ExternalException)
@@ -1096,6 +1128,15 @@ public partial class MainWindow
             item.Package.Files.Remove(item.File);
             session.Remove(item.File);
         }
+        var folderFailures = new List<string>();
+        foreach (string folder in deletedFileFolders)
+        {
+            try { RemoveEmptyDownloadFolder(folder); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException)
+            {
+                folderFailures.Add($"{folder}{Environment.NewLine}{ex.Message}");
+            }
+        }
         foreach (var package in selected.Select(x => x.Package).Distinct())
         {
             if (!package.Files.Any(f => f.State != TransferState.Complete || failed.ContainsKey(f)))
@@ -1103,29 +1144,27 @@ public partial class MainWindow
             else RefreshPackageRows(package, false);
         }
         UpdateSelection();
-        UpdateTransfers();
-        if (failed.Count > 0)
+        int failedCount = failed.Count + folderFailures.Count;
+        if (failedCount > 0)
         {
-            string examples = string.Join(Environment.NewLine + Environment.NewLine, failed.Values.Take(3));
-            Inform($"Could not remove {failed.Count:N0} {(failed.Count == 1 ? "item" : "items")}.{Environment.NewLine}{Environment.NewLine}{examples}");
+            string examples = string.Join(Environment.NewLine + Environment.NewLine, failed.Values.Concat(folderFailures).Take(3));
+            Inform($"Could not remove {failedCount:N0} {(failedCount == 1 ? "item" : "items")}.{Environment.NewLine}{Environment.NewLine}{examples}");
         }
-        if (DownloadGrid.SelectedItem == null && anchor != null)
+    }
+
+    private static void RemoveEmptyDownloadFolder(string folder)
+    {
+        if (string.IsNullOrEmpty(folder) || string.Equals(folder, Path.GetPathRoot(folder), StringComparison.OrdinalIgnoreCase)) return;
+
+        try
         {
-            int index = Array.IndexOf(originalRows, anchor);
-            var neighbors = originalRows.Skip(index + 1).Concat(originalRows.Take(index).Reverse());
-            var candidates = neighbors.Where(row => !anchor.IsPackage && !row.IsPackage && row.Package == anchor.Package)
-                .Concat(rows.Where(row => row.IsPackage && row.Package == anchor.Package))
-                .Concat(neighbors.Where(row => row.IsPackage));
-            var remainingRows = rows.ToDictionary(row => (row.Package, row.File));
-            foreach (var candidate in candidates)
-            {
-                if (!remainingRows.TryGetValue((candidate.Package, candidate.File), out var next)) continue;
-                DownloadGrid.SelectedItem = next;
-                DownloadGrid.ScrollIntoView(next);
-                DownloadGrid.CurrentCell = new DataGridCellInfo(next, column);
-                break;
-            }
+            var attributes = File.GetAttributes(folder);
+            if ((attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) == FileAttributes.Directory &&
+                !Directory.EnumerateFileSystemEntries(folder).Any())
+                Directory.Delete(folder, recursive: false);
         }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException) { }
+        catch (IOException) when (Directory.Exists(folder) && Directory.EnumerateFileSystemEntries(folder).Any()) { }
     }
 
     private static bool DownloadedFileIsMissing(string path)

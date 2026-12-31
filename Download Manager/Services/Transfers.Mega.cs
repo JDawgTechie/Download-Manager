@@ -7,7 +7,7 @@ internal sealed partial class Transfers
 {
     private async Task<long> DownloadMegaContent(DownloadFile file, MegaPublicLink link, string partial, int chunks,
         IProgress<(long, long?, double, bool)> progress, IProgress<AccountTransferStatus> accountStatus,
-        Action<string> activity, CancellationToken token)
+        Action<string> activity, CancellationToken token, Work work)
     {
         long length = file.Size ?? throw new InvalidDataException("The MEGA file has no recorded size.");
         if (length == 0)
@@ -16,8 +16,8 @@ internal sealed partial class Transfers
             using var empty = File.Create(partial);
         }
         else
-            await DownloadHttpContent(file, partial, null, file.MegaRaidServers == null ? chunks : 1,
-                progress, accountStatus, activity, token, link.TransferTag);
+            await DownloadHttpContent(file, partial, null, chunks,
+                progress, accountStatus, activity, token, work, link.TransferTag);
 
         progress.Report((length, length, 0, true));
         activity("Decrypting the MEGA file and checking its integrity.");

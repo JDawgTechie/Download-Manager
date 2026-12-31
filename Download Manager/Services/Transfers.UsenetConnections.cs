@@ -17,7 +17,7 @@ internal sealed partial class Transfers
     }
 
     private async Task ReceiveNewsArticles(SavedAccount account, UsenetFile manifest, string partial, int first, int end,
-        Func<int, NewsArticleReader, Task> commit, IProgress<AccountTransferStatus> accountStatus, CancellationToken token)
+        Func<int, NewsArticleReader, Task> commit, IProgress<AccountTransferStatus> accountStatus, CancellationToken token, Work work)
     {
         int workers = Math.Min(Discovery.NewsConnectionLimit(account), end - first);
         int pipeline = Math.Max(1, Math.Min(100, account.NewsSettings?.ArticlesPerRequest ?? 1));
@@ -39,6 +39,7 @@ internal sealed partial class Transfers
                 for (int index = first; index < end; index++)
                 {
                     await reader.BeginBody(manifest.Articles[index], manifest.Groups);
+                    using var payload = work.ReadPayload();
                     await commit(index, reader);
                 }
                 return true;
@@ -64,6 +65,7 @@ internal sealed partial class Transfers
                 FileOptions.Asynchronous | FileOptions.SequentialScan | FileOptions.DeleteOnClose);
             try
             {
+                using var payload = work.ReadPayload();
                 await reader.CopyRawBody(staged);
                 staged.Position = 0;
                 Result(index).SetResult(staged);

@@ -8,8 +8,9 @@ internal sealed partial class Transfers
 {
     private const long FireFileBlockBytes = 75L * 1024 * 1024;
 
-    private async Task<long> DownloadFireFile(DownloadFile file, string partial, IProgress<(long, long?, double, bool)> progress,
-        IProgress<AccountTransferStatus> accountStatus, Action<string> activity, CancellationToken token)
+    private async Task<long> DownloadFireFile(DownloadFile file, string partial, int chunks,
+        IProgress<(long, long?, double, bool)> progress,
+        IProgress<AccountTransferStatus> accountStatus, Action<string> activity, CancellationToken token, Work work)
     {
         if (file.Size is not long clearSize || clearSize < 0 || clearSize > long.MaxValue / 2)
             throw new InvalidDataException("The saved Firefile size is invalid.");
@@ -22,7 +23,7 @@ internal sealed partial class Transfers
         };
         var report = new Progress<(long Bytes, long? Size, double Speed, bool Waiting)>(value =>
             progress.Report((Math.Min(clearSize, value.Bytes), clearSize, value.Speed, value.Waiting)));
-        await DownloadHttpContent(transfer, ciphertext, null, 1, report, accountStatus, activity, token);
+        await DownloadHttpContent(transfer, ciphertext, null, chunks, report, accountStatus, activity, token, work);
         activity("Decrypting the Firefile download.");
         byte[] key = Encoding.ASCII.GetBytes(SavedAccount.ReadProtectedValue(file.FireFile.ProtectedKey));
         using (var input = File.OpenRead(ciphertext))

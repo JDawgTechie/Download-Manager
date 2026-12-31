@@ -13,7 +13,7 @@ internal sealed partial class Transfers
         RegexOptions.CultureInvariant);
 
     private async Task<HashSet<SubtitleCue>> ReadSubtitlePlaylist(MediaPart[] parts, bool hasHeaderPart, Dictionary<HlsKey, byte[]> keys,
-        CancellationToken token)
+        CancellationToken token, Work work)
     {
         var cues = new HashSet<SubtitleCue>();
         string header = null;
@@ -21,7 +21,7 @@ internal sealed partial class Transfers
         foreach (var part in parts)
         {
             using var output = new MemoryStream();
-            await CopyMediaPart(part, output, keys, 256 * 1024, null, token);
+            await CopyMediaPart(part, output, keys, 256 * 1024, null, token, work);
             total += (int)output.Length;
             if (total > 8 * 1024 * 1024) throw new InvalidDataException("The subtitle playlist is too large.");
             string text = new UTF8Encoding(false, true).GetString(output.GetBuffer(), 0, (int)output.Length);

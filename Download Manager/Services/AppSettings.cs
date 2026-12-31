@@ -60,7 +60,6 @@ public sealed class SavedAccount
 
 public sealed class AppSettings
 {
-    internal const int DefaultSimultaneousDownloads = 3;
     internal const int MaximumSimultaneousDownloads = 20;
     internal const int MaximumChunksPerDownload = 20;
     private const int MaximumFolderHistory = 30;
@@ -70,8 +69,7 @@ public sealed class AppSettings
     public List<SavedAccount> Accounts { get; set; } = new();
     public ArchiveOrgSettings ArchiveOrg { get; set; }
     public Dictionary<string, bool> FileTypePreferences { get; set; } = new();
-    public int SimultaneousDownloads { get; set; } = DefaultSimultaneousDownloads;
-    public int ChunksPerDownload { get; set; } = 1;
+    public Dictionary<string, SiteConnectionProfile> SiteConnectionProfiles { get; set; } = new();
     public double AccountsGridHeight { get; set; }
     public double AccountDialogWidth { get; set; }
     public double AccountDialogHeight { get; set; }
@@ -118,12 +116,32 @@ public sealed class AppSettings
                 }
                 settings.ArchiveOrg = null;
                 settings.History ??= new List<string>();
+                settings.SiteConnectionProfiles ??= new Dictionary<string, SiteConnectionProfile>();
+                foreach (string site in settings.SiteConnectionProfiles.Where(entry => entry.Value == null).Select(entry => entry.Key).ToArray())
+                    settings.SiteConnectionProfiles.Remove(site);
                 settings.TrimFolderHistory();
                 return settings;
             }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or ArgumentException) { }
         return new();
+    }
+
+    internal ConnectionLimits ConnectionLimitsFor(string site) =>
+        site != null && SiteConnectionProfiles.TryGetValue(site, out var profile) ? profile.Limits.Validated() :
+            ConnectionLimits.Initial;
+
+    internal bool RegisterSiteConnectionProfiles(Package package)
+    {
+        bool added = false;
+        foreach (var file in package.Files)
+        {
+            if (file.State == TransferState.Complete || Transfers.ProfileSiteFor(package, file) is not { } site ||
+                SiteConnectionProfiles.ContainsKey(site)) continue;
+            SiteConnectionProfiles.Add(site, new SiteConnectionProfile());
+            added = true;
+        }
+        return added;
     }
 
     internal bool IncludesFileType(FileCategory category) =>

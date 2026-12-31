@@ -198,7 +198,7 @@ internal sealed partial class Transfers
     }
 
     private async Task<long> DownloadHds(MediaSequence sequence, string partial,
-        IProgress<(long, long?, double, bool)> progress, Action<string> activity, CancellationToken token)
+        IProgress<(long, long?, double, bool)> progress, Action<string> activity, CancellationToken token, Work work)
     {
         string marker = partial + ".hls.json";
         var state = ReadSegmentCheckpoint(partial, commitPending: true);
@@ -232,6 +232,7 @@ internal sealed partial class Transfers
                 {
                     response.EnsureSuccessStatusCode();
                     using var input = await response.Content.ReadAsStreamAsync();
+                    using var payload = work.ReadPayload();
                     await CopyBytes(input, fragment, response.Content.Headers.ContentLength, (_, _, _) => { }, token);
                 }
                 fragment.Position = 0;

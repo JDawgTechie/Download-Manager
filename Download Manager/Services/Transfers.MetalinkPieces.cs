@@ -68,7 +68,7 @@ internal sealed partial class Transfers
 
     private async Task<long> DownloadMetalinkPieces(DownloadFile file, string partial,
         IProgress<(long, long?, double, bool)> progress, IProgress<AccountTransferStatus> accountStatus,
-        Action<string> activity, CancellationToken token)
+        Action<string> activity, CancellationToken token, Work work)
     {
         const long window = 16 * 1024 * 1024;
         var pieces = file.MetalinkPieces;
@@ -133,6 +133,7 @@ internal sealed partial class Transfers
                         using var abort = token.Register(request.Abort);
                         using var response = (FtpWebResponse)await request.GetResponseAsync();
                         using var input = response.GetResponseStream();
+                        using var payload = work.ReadPayload();
                         await CopyWindow(0, consume => CopyBytes(input, Stream.Null, total, consume, token));
                     }
                     else
@@ -142,6 +143,7 @@ internal sealed partial class Transfers
                         long finish = end == verified.Length ? total - 1 : end * pieces.Length - 1;
                         using var response = await OpenWindow(start);
                         using var input = await response.Content.ReadAsStreamAsync();
+                        using var payload = work.ReadPayload();
                         if (response.StatusCode == HttpStatusCode.OK &&
                             (response.Content.Headers.ContentLength == null || response.Content.Headers.ContentLength == total) &&
                             response.Content.Headers.ContentEncoding.All(value => value.Equals("identity", StringComparison.OrdinalIgnoreCase)))

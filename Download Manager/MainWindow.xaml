@@ -304,6 +304,15 @@
       <DataGridTextColumn x:Name="SizeColumn" ElementStyle="{StaticResource DownloadCellText}" Header="Size" Binding="{Binding Size}" Width="75"/>
       <DataGridTextColumn x:Name="StatusColumn" HeaderStyle="{StaticResource CenteredDownloadColumnHeader}" ElementStyle="{StaticResource CenteredDownloadCellText}" Header="Status" Binding="{Binding Status}" Width="110"/>
       <DataGridTextColumn x:Name="SpeedColumn" HeaderStyle="{StaticResource CenteredDownloadColumnHeader}" ElementStyle="{StaticResource DownloadCellText}" Header="Speed" Binding="{Binding Speed}" Width="91" CanUserSort="False"/>
+      <DataGridTextColumn x:Name="ConnectionsColumn" ElementStyle="{StaticResource CenteredDownloadCellText}"
+                          Header="# Conn." Binding="{Binding Connections}" Width="60" CanUserSort="False">
+       <DataGridTextColumn.HeaderStyle>
+        <Style TargetType="DataGridColumnHeader" BasedOn="{StaticResource CenteredDownloadColumnHeader}">
+         <Setter Property="ToolTip" Value="Active connections carrying file data"/>
+         <Setter Property="AutomationProperties.Name" Value="Active Connections"/>
+        </Style>
+       </DataGridTextColumn.HeaderStyle>
+      </DataGridTextColumn>
       <DataGridTextColumn x:Name="EtaColumn" HeaderStyle="{StaticResource CenteredDownloadColumnHeader}" ElementStyle="{StaticResource DownloadCellText}" Header="ETA" Binding="{Binding Eta}" Width="71"/>
       <DataGridTextColumn x:Name="DownloadedColumn" HeaderStyle="{StaticResource CenteredDownloadColumnHeader}" ElementStyle="{StaticResource DownloadCellText}" Header="Downloaded" Binding="{Binding Loaded}" Width="90"/>
       <DataGridTemplateColumn x:Name="ProgressColumn" HeaderStyle="{StaticResource CenteredDownloadColumnHeader}" Header="Progress" Width="120" CanUserSort="True">
@@ -391,7 +400,7 @@
                     VerticalAlignment="Center" TextWrapping="Wrap"/>
          <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Bottom">
           <Button x:Name="CopyArchivePasswordButton" Content="Copy archive password" Click="CopyArchivePassword" Margin="0,0,6,0" Visibility="Collapsed"/>
-          <Button x:Name="DeleteButton" Content="Delete" Click="DeleteClick" Margin="0,0,6,0"/>
+          <Button x:Name="DeleteButton" Content="Delete" Style="{StaticResource DestructiveButton}" Click="DeleteClick" Margin="0,0,6,0"/>
           <Button x:Name="StopButton" Content="Stop" Click="StopClick" Margin="0,0,6,0"/>
           <Button x:Name="DownloadButton" Content="Download" Style="{StaticResource Primary}" Click="DownloadClick"/>
          </StackPanel>
@@ -543,24 +552,38 @@
       </StackPanel>
      </Border>
      <Border Style="{StaticResource Panel}">
-      <WrapPanel>
-       <StackPanel Orientation="Horizontal" Margin="0,0,42,0">
-        <TextBlock Text="Simultaneous downloads" Style="{StaticResource Heading}" VerticalAlignment="Center" Margin="0,0,14,0"/>
-        <Slider x:Name="SimultaneousDownloadsSlider" Style="{StaticResource SettingsSlider}" Width="200" Minimum="1" Value="3"
-                TickFrequency="1" IsSnapToTickEnabled="True" SmallChange="1" LargeChange="1"
-                ValueChanged="TransferLimitChanged" AutomationProperties.Name="Simultaneous downloads"/>
-        <TextBlock Text="{Binding Value, ElementName=SimultaneousDownloadsSlider, StringFormat={}{0:0}}"
-                   VerticalAlignment="Center" Margin="12,0,0,0" MinWidth="22"/>
-       </StackPanel>
-       <StackPanel Orientation="Horizontal">
-        <TextBlock Text="Max chunks per download" Style="{StaticResource Heading}" VerticalAlignment="Center" Margin="0,0,14,0"/>
-        <Slider x:Name="ChunksPerDownloadSlider" Style="{StaticResource SettingsSlider}" Width="200" Minimum="1" Value="1"
-                TickFrequency="1" IsSnapToTickEnabled="True" SmallChange="1" LargeChange="1"
-                ValueChanged="TransferLimitChanged" AutomationProperties.Name="Max chunks per download"/>
-        <TextBlock Text="{Binding Value, ElementName=ChunksPerDownloadSlider, StringFormat={}{0:0}}"
-                   VerticalAlignment="Center" Margin="12,0,0,0" MinWidth="22"/>
-       </StackPanel>
-      </WrapPanel>
+      <StackPanel>
+       <TextBlock Text="Per-Site Connection Settings" Style="{StaticResource Heading}" Margin="0,0,0,8"/>
+       <WrapPanel x:Name="SiteProfileControls" IsEnabled="False">
+        <ComboBox x:Name="SiteProfiles" Width="180" Margin="0,0,22,4"
+                  SelectionChanged="SiteProfileChanged" DropDownOpened="SiteProfilesOpened"
+                  AutomationProperties.Name="Site connection profile">
+         <ComboBox.Resources>
+          <ControlTemplate x:Key="SiteProfileDivider" TargetType="ComboBoxItem">
+           <Border Background="{DynamicResource LineBrush}" Height="1" Margin="8,3"/>
+          </ControlTemplate>
+         </ComboBox.Resources>
+        </ComboBox>
+        <StackPanel Orientation="Horizontal" Margin="0,0,22,4">
+         <TextBlock Text="Simultaneous Downloads" VerticalAlignment="Center" Margin="0,0,14,0"/>
+         <Slider x:Name="SiteSimultaneousDownloadsSlider" Style="{StaticResource SettingsSlider}" Width="200" Minimum="1" Value="1"
+                 TickFrequency="1" IsSnapToTickEnabled="True" SmallChange="1" LargeChange="1"
+                 ValueChanged="SiteConnectionLimitChanged" AutomationProperties.Name="Simultaneous Downloads for this site"/>
+         <TextBlock Text="{Binding Value, ElementName=SiteSimultaneousDownloadsSlider, StringFormat={}{0:0}}"
+                    VerticalAlignment="Center" Margin="12,0,0,0" MinWidth="22"/>
+        </StackPanel>
+        <StackPanel Orientation="Horizontal" Margin="0,0,0,4">
+         <TextBlock Text="Chunks per Download" VerticalAlignment="Center" Margin="0,0,14,0"/>
+         <Slider x:Name="SiteChunksPerDownloadSlider" Style="{StaticResource SettingsSlider}" Width="200" Minimum="1" Value="1"
+                 TickFrequency="1" IsSnapToTickEnabled="True" SmallChange="1" LargeChange="1"
+                 ValueChanged="SiteConnectionLimitChanged" AutomationProperties.Name="Chunks per Download for this site"/>
+         <TextBlock Text="{Binding Value, ElementName=SiteChunksPerDownloadSlider, StringFormat={}{0:0}}"
+                    VerticalAlignment="Center" Margin="12,0,0,0" MinWidth="22"/>
+        </StackPanel>
+       </WrapPanel>
+       <TextBlock x:Name="SiteConnectionHistory" Style="{StaticResource Muted}" TextWrapping="Wrap"
+                  Margin="0,6,0,0" Visibility="Collapsed"/>
+      </StackPanel>
      </Border>
     </StackPanel></controls:RenderScrollSurface>
    </ScrollViewer>

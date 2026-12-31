@@ -1255,23 +1255,6 @@ internal sealed partial class Discovery
         }
     }
 
-    internal static int SavedHttpFileLimit(DownloadFile file)
-    {
-        if (file.HttpPolicy is { } policy) return Math.Max(0, policy.MaximumActiveFiles);
-        if (file.EngineLink == null || (!IsDirectHttpHost(file.EngineHost) && !HasExplicitDirectHttpAddress(file)))
-            return 0;
-        return ReadSavedHttpLimit(ReadQueuedProperties(file), "PROPERTY_MAX_CONCURRENT", out int limit) ? limit : 0;
-    }
-
-    internal static string SavedHttpSchedulingHost(DownloadFile file)
-    {
-        if (file.HttpPolicy?.SchedulingHost is { } host) return host;
-        bool legacyDirect = file.EngineLink != null && (IsDirectHttpHost(file.EngineHost) || HasExplicitDirectHttpAddress(file));
-        if (legacyDirect && ReadSavedHttpSchedulingHost(ReadQueuedProperties(file)) is { } savedHost) return savedHost;
-        var address = legacyDirect ? DirectHttpAddress(file.Url?.OriginalString) : file.Url;
-        return address is { IsAbsoluteUri: true } && IsWeb(address) ? address.IdnHost : "";
-    }
-
     private static string ReadSavedHttpSchedulingHost(Dictionary<string, object> properties)
     {
         string host = Get(properties, "PROPERTY_CUSTOM_HOST")?.Trim().TrimEnd('.');

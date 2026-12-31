@@ -9,8 +9,6 @@ namespace DownloadManager;
 
 internal sealed partial class Transfers
 {
-    private int concurrencyLimit;
-    private int chunkLimit = 1;
     private int connectionCount;
     private long payloadBytesReceived;
     private const int ReadTimeoutSeconds = 45;
@@ -18,31 +16,26 @@ internal sealed partial class Transfers
     private readonly Func<Package, DownloadFile, SavedAccount> accountFor;
     private readonly Func<SavedAccount[]> newsAccounts;
     private readonly Func<IEnumerable<DownloadFile>> filesInDownloadOrder;
+    private readonly Func<string, ConnectionLimits> connectionLimitsFor;
     private readonly Dictionary<DownloadFile, Work> pending = new();
     private readonly Dictionary<DownloadFile, Work> active = new();
 
     internal Transfers(Discovery discovery, Func<Package, DownloadFile, SavedAccount> accountFor,
-        Func<IEnumerable<DownloadFile>> filesInDownloadOrder,
-        int limit = AppSettings.DefaultSimultaneousDownloads, Func<SavedAccount[]> newsAccounts = null)
+        Func<IEnumerable<DownloadFile>> filesInDownloadOrder, Func<string, ConnectionLimits> connectionLimitsFor,
+        Func<SavedAccount[]> newsAccounts = null)
     {
         (this.discovery, this.accountFor, this.filesInDownloadOrder) = (discovery, accountFor, filesInDownloadOrder);
+        this.connectionLimitsFor = connectionLimitsFor;
         this.newsAccounts = newsAccounts;
-        concurrencyLimit = Math.Max(1, Math.Min(AppSettings.MaximumSimultaneousDownloads, limit));
     }
 
-    public void SetConcurrencyLimit(int limit)
-    {
-        concurrencyLimit = Math.Max(1, Math.Min(AppSettings.MaximumSimultaneousDownloads, limit));
-        FillSlots();
-    }
-
-    public void SetChunkLimit(int limit) => chunkLimit = Math.Max(1, Math.Min(AppSettings.MaximumChunksPerDownload, limit));
+    public void ConnectionLimitsChanged() => FillSlots();
 
     public int ActiveCount => active.Count;
-    public bool IsPending(DownloadFile file) => pending.ContainsKey(file);
     public int ConnectionCount => Volatile.Read(ref connectionCount);
     public long PayloadBytesReceived => Interlocked.Read(ref payloadBytesReceived);
     public event Action<Package, DownloadFile> FileChanged;
+    public event Action<string, IReadOnlyList<ConnectionLimits>> SiteDownloadCompleted;
 
     public void RecordWaiting()
     {
@@ -84,43 +77,48 @@ internal sealed partial class Transfers
         }
     }
 
+    public Task StopAndWait(IReadOnlyCollection<DownloadFile> files)
+    {
+        var running = files.Where(active.ContainsKey).Select(file => active[file].Completion).ToArray();
+        Stop(files);
+        return Task.WhenAll(running);
+    }
+
     private void FillSlots()
     {
-        while (active.Count < concurrencyLimit && pending.Count > 0)
+        while (pending.Count > 0)
         {
-            var work = NextQueuedDownload();
+            var (work, limits) = NextQueuedDownload();
             if (work == null) return;
             pending.Remove(work.File);
+            work.SiteActivity = work.Site == null ? new() :
+                active.Values.FirstOrDefault(item => item.Site == work.Site)?.SiteActivity ?? new();
             active.Add(work.File, work);
             work.File.State = TransferState.Downloading;
-            _ = Run(work);
+            work.Completion = Run(work, limits);
         }
     }
 
-    private Work NextQueuedDownload()
+    private (Work Work, ConnectionLimits Limits) NextQueuedDownload()
     {
-        var activeByHost = active.Values.ToLookup(work => work.HttpHost, StringComparer.OrdinalIgnoreCase);
-        var limits = active.Values.Concat(pending.Values)
-            .Where(work => work.HttpHost.Length != 0 && work.HttpFileLimit > 0)
-            .GroupBy(work => work.HttpHost, StringComparer.OrdinalIgnoreCase)
-            .ToDictionary(group => group.Key, group => group.Min(work => work.HttpFileLimit), StringComparer.OrdinalIgnoreCase);
+        var activeBySite = active.Values.ToLookup(work => work.Site, StringComparer.Ordinal);
         foreach (var file in filesInDownloadOrder())
         {
             if (!pending.TryGetValue(file, out var work)) continue;
-            if (!limits.TryGetValue(work.HttpHost, out int limit) || activeByHost[work.HttpHost].Count() < limit)
-                return work;
+            var siteLimits = connectionLimitsFor(work.Site);
+            if (activeBySite[work.Site].Count() < siteLimits.SimultaneousDownloads)
+                return (work, siteLimits);
         }
-        return null;
+        return default;
     }
 
-    private async Task Run(Work work)
+    private async Task Run(Work work, ConnectionLimits limits)
     {
         DownloadFile file = work.File;
         SavedAccount account = accountFor(work.Package, file);
         work.NewsAccounts = newsAccounts?.Invoke();
         work.Cancellation = new CancellationTokenSource();
         var token = work.Cancellation.Token;
-        int chunks = chunkLimit;
         work.Begin();
         var progress = new Progress<(long Received, long? Size, double Speed, bool Verifying)>(value =>
         {
@@ -143,12 +141,14 @@ internal sealed partial class Transfers
 
         try
         {
-            var result = await Task.Run(() => DownloadWithRetry(work, account, chunks, progress, accountStatus, token));
+            var result = await Task.Run(() => DownloadWithRetry(work, account, limits.ChunksPerDownload, progress, accountStatus, token));
             file.CompletedPath = result.Path;
             file.Size = result.Size;
             file.Received = result.Size;
             file.State = TransferState.Complete;
             work.Record($"Saved {Display.Bytes(result.Size)}.");
+            if (work.Site != null)
+                SiteDownloadCompleted?.Invoke(work.Site, work.ObservedConnections);
         }
         catch (AllDebridPreparationPendingException) when (!token.IsCancellationRequested)
         {
@@ -505,6 +505,7 @@ internal sealed partial class Transfers
     private async Task<(string Path, long Size)> Download(Work work, SavedAccount account, int chunks,
         IProgress<(long, long?, double, bool)> progress, IProgress<AccountTransferStatus> accountStatus, CancellationToken token)
     {
+        work.ObservedConnections.Clear();
         var file = work.File;
         var preparedDelivery = work.PreparedDelivery;
         work.PreparedDelivery = null;
@@ -554,34 +555,34 @@ internal sealed partial class Transfers
             if (file.Usenet != null)
             {
                 transferring = true;
-                bytes = await DownloadUsenet(file, partial, account, work.NewsAccounts, progress, accountStatus, work.Record, token);
+                bytes = await DownloadUsenet(file, partial, account, work.NewsAccounts, progress, accountStatus, work.Record, token, work);
                 if (CanVerifyChecksum(file.Checksum))
                     await VerifySavedFile(partial, bytes, file.Checksum, token);
             }
             else if (file.MetalinkMirrors != null)
             {
                 transferring = true;
-                bytes = await DownloadMetalink(file, partial, chunks, progress, accountStatus, work.Record, token);
+                bytes = await DownloadMetalink(file, partial, chunks, progress, accountStatus, work.Record, token, work);
             }
             else if (file.Hds != null)
             {
                 var sequence = work.PreparedHds ?? await discovery.ResolveHdsSequence(file, token);
                 work.PreparedHds = null;
                 transferring = true;
-                bytes = await DownloadHds(sequence, partial, progress, work.Record, token);
+                bytes = await DownloadHds(sequence, partial, progress, work.Record, token, work);
             }
             else if (file.HasSegmentedMedia)
             {
                 var sequence = peerTubeStream ?? (file.Dash != null ? await discovery.ResolveDashSequence(file, token, account) :
                     await discovery.ResolveHlsSequenceForAccount(file, account, token));
                 transferring = true;
-                bytes = await DownloadSegmentedMedia(sequence, partial, progress, work.Record, token);
+                bytes = await DownloadSegmentedMedia(sequence, partial, progress, work.Record, token, work);
                 if (sequence.TransportStream)
                 {
                     transportStream = true;
                     publishing = partial + ".verified";
                     work.Record("Assembling the MPEG transport segments into an MP4.");
-                    bytes = await WriteTransportMp4(partial, publishing, sequence, token);
+                    bytes = await WriteTransportMp4(partial, publishing, sequence, token, work);
                 }
             }
             else if (Discovery.IsMegaCrypter(file.Url))
@@ -590,7 +591,7 @@ internal sealed partial class Transfers
                 var prepared = await discovery.ResolveMegaCrypterDownload(file, token);
                 file = prepared.File;
                 transferring = true;
-                bytes = await DownloadMegaContent(file, prepared.Key, partial, chunks, progress, accountStatus, work.Record, token);
+                bytes = await DownloadMegaContent(file, prepared.Key, partial, chunks, progress, accountStatus, work.Record, token, work);
                 publishing = partial + ".verified";
             }
             else if (file.MegaPublicFile)
@@ -600,13 +601,13 @@ internal sealed partial class Transfers
                 file = await discovery.ResolveMegaDownload(file, account, token);
                 if (account?.Provider == Discovery.Mega) accountStatus.Report(new AccountTransferStatus(AccountState.Connected));
                 transferring = true;
-                bytes = await DownloadMegaContent(file, link, partial, chunks, progress, accountStatus, work.Record, token);
+                bytes = await DownloadMegaContent(file, link, partial, chunks, progress, accountStatus, work.Record, token, work);
                 publishing = partial + ".verified";
             }
             else if (file.Url.Scheme == Uri.UriSchemeFtp)
             {
                 transferring = true;
-                bytes = await DownloadFtp(file, partial, progress, work.Record, token);
+                bytes = await DownloadFtp(file, partial, progress, work.Record, token, work);
             }
             else
             {
@@ -664,7 +665,6 @@ internal sealed partial class Transfers
                 {
                     work.Record("Opening the saved Real-Debrid download link.");
                     file = Discovery.ResolveRealDebridDownload(file, account);
-                    chunks = Math.Min(chunks, file.RealDebrid.MaximumChunks);
                     accountStatus.Report(new AccountTransferStatus(AccountState.Connected));
                 }
                 if (file.TorBoxFile != null)
@@ -757,7 +757,7 @@ internal sealed partial class Transfers
                     file = preparedDelivery ?? await ResolveCurrentDelivery(file, account, token);
                 }
                 transferring = true;
-                bytes = await DownloadHttp(file, partial, account, chunks, progress, accountStatus, work.Record, token);
+                bytes = await DownloadHttp(file, partial, account, chunks, progress, accountStatus, work.Record, token, work);
                 if (Discovery.IsJdLogAddress(file.Url)) Discovery.ValidateJdLog(file.Url, partial, bytes);
                 if (file.WeTransferFile is { OriginalSize: long originalSize } selection)
                 {
@@ -859,7 +859,7 @@ internal sealed partial class Transfers
     }
 
     private async Task<long> CopyVerified(Stream source, string target, long? expected, string checksum,
-        IProgress<(long, long?, double, bool)> progress, CancellationToken token, ResumeMap checkpoint = null)
+        IProgress<(long, long?, double, bool)> progress, CancellationToken token, ResumeMap checkpoint = null, Work work = null)
     {
         using HashAlgorithm hash = CreateChecksum(checksum);
         using var output = new FileStream(target, FileMode.CreateNew, FileAccess.Write, FileShare.None, 65536, true);
@@ -881,6 +881,7 @@ internal sealed partial class Transfers
         long bytes;
         try
         {
+            using var payload = work?.ReadPayload();
             bytes = await CopyBytes(source, output, expected, (buffer, size, received) =>
             {
                 receivedBytes = received;
@@ -1038,8 +1039,7 @@ internal sealed partial class Transfers
         public Work(Package package, DownloadFile file, string folder)
         {
             (Package, File, Folder) = (package, file, folder);
-            HttpHost = Discovery.SavedHttpSchedulingHost(file);
-            HttpFileLimit = HttpHost.Length == 0 ? 0 : Discovery.SavedHttpFileLimit(file);
+            Site = ProfileSiteFor(package, file);
         }
 
         public Package Package { get; }
@@ -1054,9 +1054,12 @@ internal sealed partial class Transfers
             }
         }
         public string Folder { get; }
-        public string HttpHost { get; }
-        public int HttpFileLimit { get; }
+        public string Site { get; }
+        public SiteTransferActivity SiteActivity { get; set; }
+        public List<ConnectionLimits> ObservedConnections { get; } = new();
+        public IDisposable ReadPayload() => SiteActivity?.BeginRead(this);
         public CancellationTokenSource Cancellation { get; set; }
+        public Task Completion { get; set; } = Task.CompletedTask;
         public SavedAccount[] NewsAccounts { get; set; }
         public DownloadFile PreparedDelivery { get; set; }
         public MediaSequence PreparedHds { get; set; }

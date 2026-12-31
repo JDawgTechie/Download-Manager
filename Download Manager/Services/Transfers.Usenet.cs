@@ -144,7 +144,7 @@ internal sealed partial class Transfers
 
     private async Task<long> DownloadUsenet(DownloadFile file, string partial, SavedAccount account, SavedAccount[] available,
         IProgress<(long, long?, double, bool)> progress, IProgress<AccountTransferStatus> accountStatus,
-        Action<string> activity, CancellationToken token)
+        Action<string> activity, CancellationToken token, Work work)
     {
         var manifest = file.Usenet;
         string provider = manifest.Provider ?? Discovery.Astraweb;
@@ -231,7 +231,7 @@ internal sealed partial class Transfers
                     {
                         try
                         {
-                            await ReceiveNewsArticles(server, manifest, partial, state.Parts, end, Commit, accountStatus, token);
+                            await ReceiveNewsArticles(server, manifest, partial, state.Parts, end, Commit, accountStatus, token, work);
                         }
                         catch (Discovery.NewsServerUnavailable) when (server.NewsSettings?.Required == true && !token.IsCancellationRequested)
                         {
@@ -239,7 +239,7 @@ internal sealed partial class Transfers
                             output.SetLength(state.Bytes);
                             output.Position = state.Bytes;
                             await Task.Delay(TimeSpan.FromMinutes(5), token);
-                            await ReceiveNewsArticles(server, manifest, partial, state.Parts, end, Commit, accountStatus, token);
+                            await ReceiveNewsArticles(server, manifest, partial, state.Parts, end, Commit, accountStatus, token, work);
                         }
                         break;
                     }
